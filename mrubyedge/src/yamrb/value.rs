@@ -1524,6 +1524,7 @@ pub enum FastOp {
 /// Ruby procedure (so-called `Proc`) representation (Ruby-defined or native function pointer).
 #[derive(Debug, Clone, Default)]
 pub struct RProc {
+    pub break_scope: Option<Rc<std::cell::OnceCell<Weak<super::vm::Breadcrumb>>>>,
     pub definition_target: Option<super::vm::TargetContext>,
     pub visibility_scope: Option<Rc<Cell<Visibility>>>,
     pub lexical_nesting: Rc<[Rc<RModule>]>,

@@ -1558,6 +1558,11 @@ pub(crate) fn do_op_send_with_id(
         caller: Some(method_id.name.clone()),
         return_reg: Some(a as usize),
     });
+    if let RValue::Proc(p) = &block.value
+        && let Some(scope) = &p.break_scope
+    {
+        let _ = scope.set(Rc::downgrade(&new_breadcrumb));
+    }
     vm.current_breadcrumb.replace(new_breadcrumb);
 
     vm.current_regs()[a as usize].replace(recv.clone());
@@ -1612,17 +1617,11 @@ pub(crate) fn do_op_send_with_id(
                     .borrow()
                     .as_ref()
                     .is_some_and(|(target, _)| Rc::ptr_eq(target, &cur));
-                if anchored {
-                    let mut cursor = vm.current_breadcrumb.clone();
-                    let mut landing = None;
-                    while let Some(bc) = cursor {
-                        if let Some(reg) = bc.return_reg {
-                            landing = Some((bc.clone(), reg));
-                            break;
-                        }
-                        cursor = bc.upper.clone();
-                    }
-                    vm.break_landing.replace(landing);
+                if anchored && let Error::Break(value) = &e {
+                    vm.break_landing.take();
+                    vm.exception.take();
+                    vm.current_regs()[a as usize] = Some(value.clone());
+                    return Ok(());
                 }
                 vm.current_regs()[a as usize].replace(RObject::nil_rc());
                 return Err(e);
@@ -2192,17 +2191,23 @@ pub(crate) fn op_break(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     if vm.frames.last().is_some_and(|f| f.is_lambda) {
         return Err(Error::BlockReturn(vm.frame_id(), val));
     }
-    // Record where this break must land: the nearest do_op_send breadcrumb in
-    // the chain, captured before any unwinding can pop crumbs.
-    let mut cursor = vm.current_breadcrumb.clone();
-    let mut landing = None;
-    while let Some(bc) = cursor {
-        if bc.event == "do_op_send" && bc.return_reg.is_some() {
-            landing = Some((bc.clone(), bc.return_reg.unwrap_or(0)));
-            break;
+    let landing = if let Some(scope) = vm.frames.last().and_then(|f| f.break_scope.as_ref()) {
+        let target = scope.upgrade().ok_or_else(|| {
+            Error::TaggedError("LocalJumpError".into(), "break from proc-closure".into())
+        })?;
+        Some((target.clone(), target.return_reg.unwrap_or(0)))
+    } else {
+        let mut cursor = vm.current_breadcrumb.clone();
+        let mut landing = None;
+        while let Some(bc) = cursor {
+            if let Some(reg) = bc.return_reg {
+                landing = Some((bc, reg));
+                break;
+            }
+            cursor = bc.upper.clone();
         }
-        cursor = bc.upper.clone();
-    }
+        landing
+    };
     vm.break_landing.replace(landing);
     Err(Error::Break(val))
 }
@@ -2800,6 +2805,7 @@ pub(crate) fn op_block(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
             lexical_nesting: vm.lexical_nesting.clone(),
             visibility_scope: Some(vm.default_visibility.clone()),
             definition_target: Some(vm.target_class.clone()),
+            break_scope: Some(Rc::new(Default::default())),
             ..RProc::default()
         }),
         object_id: u64::MAX.into(),

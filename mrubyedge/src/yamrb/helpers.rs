@@ -38,6 +38,11 @@ fn call_block(
     if !is_method {
         let frame = vm.frames.last_mut().unwrap();
         frame.is_lambda = block.is_lambda;
+        frame.break_scope = block
+            .break_scope
+            .as_ref()
+            .and_then(|cell| cell.get())
+            .cloned();
         if let Some(env) = &block.environ {
             frame.special = env.special.clone();
         }
@@ -192,6 +197,16 @@ pub fn mrb_call_block_breakable(
     match mrb_call_block(vm, block, recv, args, 0) {
         Ok(_) => Ok(None),
         Err(Error::Break(v)) => {
+            if let Some((target, _)) = vm.break_landing.borrow().as_ref()
+                && !vm
+                    .current_breadcrumb
+                    .as_ref()
+                    .is_some_and(|here| Rc::ptr_eq(here, target))
+            {
+                // A forwarded block can break out of a Ruby method above
+                // this native iterator. Only its original send consumes it.
+                return Err(Error::Break(v));
+            }
             vm.exception.take();
             vm.break_landing.take();
             Ok(Some(v))
