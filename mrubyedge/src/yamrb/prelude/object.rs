@@ -66,6 +66,13 @@ pub(crate) fn initialize_object(vm: &mut VM) {
 
 pub(crate) fn initialize_kernel(vm: &mut VM) {
     let object_class = vm.define_module("Kernel", None);
+    mrb_define_cmethod(vm, object_class.clone(), "inspect", Box::new(inspect));
+    mrb_define_cmethod(vm, object_class.clone(), "`", Box::new(backtick));
+    mrb_define_cmethod(vm, object_class.clone(), "hash", Box::new(mrb_object_object_id));
+    mrb_define_cmethod(vm, object_class.clone(), "eql?", Box::new(mrb_object_double_eq));
+    mrb_define_cmethod(vm, object_class.clone(), "initialize_copy", Box::new(mrb_object_initialize));
+    mrb_define_cmethod(vm, object_class.clone(), "clone", Box::new(clone_object));
+    mrb_define_cmethod(vm, object_class.clone(), "dup", Box::new(dup));
     mrb_define_cmethod(vm, object_class.clone(), "remove_instance_variable", Box::new(remove_ivar));
     mrb_define_cmethod(vm, object_class.clone(), "instance_variables", Box::new(ivars));
     mrb_define_cmethod(vm, object_class.clone(), "instance_variable_defined?", Box::new(ivar_defined));
@@ -115,13 +122,7 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
         Box::new(mrb_object_object_id),
     );
         mrb_define_cmethod(vm, object_class.clone(), "to_s", Box::new(mrb_object_to_s));
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "inspect",
-        Box::new(mrb_object_to_s),
-    );
-    mrb_define_cmethod(
+        mrb_define_cmethod(
         vm,
         object_class.clone(),
         "raise",
@@ -1186,4 +1187,50 @@ fn copy(vm: &mut VM, clone: bool) -> ResultValue {
         duplicate.freeze()
     }
     Ok(duplicate)
+}
+
+fn dup(vm: &mut VM, _: &[Value]) -> ResultValue {
+    copy(vm, false)
+}
+
+fn clone_object(vm: &mut VM, _: &[Value]) -> ResultValue {
+    copy(vm, true)
+}
+
+fn inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
+    let obj = vm.getself()?;
+    let mut base: String = mrb_object_to_s(vm, &[])?.as_ref().try_into()?;
+    if obj.is_main() {
+        return Ok(RObject::string(base).to_refcount_assigned());
+    }
+    let names: Vec<_> = obj
+        .ivar
+        .borrow()
+        .keys()
+        .filter(|k| valid_ivar(k))
+        .cloned()
+        .collect();
+    if !names.is_empty() {
+        base.pop();
+        for key in names {
+            let value = obj.ivar.borrow().get(&key).cloned();
+            if let Some(value) = value {
+                let desc = if value.same_identity(&obj) {
+                    "...".into()
+                } else {
+                    String::try_from(mrb_funcall(vm, Some(value), "inspect", &[])?.as_ref())?
+                };
+                base.push_str(&format!(" {key}={desc}"));
+            }
+        }
+        base.push('>');
+    }
+    Ok(RObject::string(base).to_refcount_assigned())
+}
+
+fn backtick(_vm: &mut VM, _: &[Value]) -> ResultValue {
+    Err(Error::TaggedError(
+        "NotImplementedError".into(),
+        "command execution is unavailable".into(),
+    ))
 }
