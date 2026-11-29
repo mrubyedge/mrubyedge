@@ -294,22 +294,21 @@ pub(crate) fn initialize_array(vm: &mut VM) {
     }
 }
 
-pub fn mrb_array_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+pub fn mrb_array_inspect(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let this = vm.getself()?;
-    let array: Vec<Rc<RObject>> = this.as_ref().try_into()?;
-    let mut s = String::new();
-    s.push('[');
-    for (i, elem) in array.iter().enumerate() {
-        let elem_str: String = helpers::mrb_funcall(vm, Some(elem.clone()), "inspect", &[])?
-            .as_ref()
-            .try_into()?;
-        s.push_str(&elem_str);
-        if i + 1 < array.len() {
-            s.push_str(", ");
+    let result = super::collection::nonrecursive(vm, &this, &this, "inspect", |vm| {
+        let items: Vec<Rc<RObject>> = this.as_ref().try_into()?;
+        let mut parts = Vec::with_capacity(items.len());
+        for item in items {
+            let s: String = mrb_funcall(vm, Some(item), "inspect", &[])?
+                .as_ref()
+                .try_into()?;
+            parts.push(s);
         }
-    }
-    s.push(']');
-    Ok(Rc::new(RObject::string(s)))
+        Ok(format!("[{}]", parts.join(", ")))
+    })?;
+    Ok(RObject::string(result.unwrap_or_else(|| "[...]".into())).to_refcount_assigned())
 }
 
 pub fn mrb_array_new(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -910,26 +909,42 @@ fn mrb_array_sort_by_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObjec
 
 // Array#join: Returns a string created by converting each element to a string, separated by the given separator
 fn mrb_array_join(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: Vec<Rc<RObject>> = vm.getself()?.as_ref().try_into()?;
-
-    let separator = if args.is_empty() {
-        "".to_string()
-    } else {
-        args[0].as_ref().try_into()?
+    let this = vm.getself()?;
+    let args = vm.native_args(args);
+    super::module::arity(args.len(), 0, 1)?;
+    let (separator, mut utf8) = match args.first() {
+        Some(v) if !v.is_nil() => (Vec::<u8>::try_from(v.as_ref())?, v.string_is_utf8()?),
+        _ => (Vec::new(), true),
     };
-
-    let mut result = String::new();
-    for (i, elem) in this.iter().enumerate() {
-        let elem_str: String = helpers::mrb_funcall(vm, Some(elem.clone()), "to_s", &[])?
-            .as_ref()
-            .try_into()?;
-        result.push_str(&elem_str);
-        if i + 1 < this.len() {
-            result.push_str(&separator);
+    // An explicit traversal stack also handles deeply nested, acyclic arrays.
+    let mut stack = vec![(this.clone(), 0)];
+    let mut active = std::collections::HashSet::from([Rc::as_ptr(&this)]);
+    let mut result = Vec::new();
+    while let Some((array, index)) = stack.last_mut() {
+        let RValue::Array(items) = &array.value else {
+            return Err(Error::TypeMismatch);
+        };
+        let Some(item) = items.borrow().get(*index).cloned() else {
+            active.remove(&Rc::as_ptr(array));
+            stack.pop();
+            continue;
+        };
+        if *index > 0 {
+            result.extend_from_slice(&separator);
+        }
+        *index += 1;
+        if matches!(item.value, RValue::Array(_)) {
+            if !active.insert(Rc::as_ptr(&item)) {
+                return Err(Error::ArgumentError("recursive array join".into()));
+            }
+            stack.push((item, 0));
+        } else {
+            let text = mrb_funcall(vm, Some(item), "to_s", &[])?;
+            utf8 &= text.string_is_utf8()?;
+            result.extend(Vec::<u8>::try_from(text.as_ref())?);
         }
     }
-
-    Ok(Rc::new(RObject::string(result)))
+    Ok(RObject::string_from_bytes(result, utf8).to_refcount_assigned())
 }
 
 /// Array#flatten: Returns a new array that is a one-dimensional flattening of self (recursively)
