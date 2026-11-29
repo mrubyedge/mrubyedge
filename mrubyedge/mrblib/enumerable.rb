@@ -65,4 +65,23 @@ module Enumerable
     each { |*values| result += block ? yield(*values) : values.__svalue }
     result
   end
+  def reduce(*args, &block)
+    raise ArgumentError, "too many arguments" if args.size > 2
+    operation = args.pop if args.last.kind_of?(Symbol)
+    uninitialized = args.empty?
+    result = args[0]
+    each do |*values|
+      value = values.__svalue
+      if uninitialized
+        result = value
+        uninitialized = false
+      elsif operation
+        result = result.__send__(operation, value)
+      else
+        result = block.call(result, value)
+      end
+    end
+    result
+  end
+  alias inject reduce
 end
