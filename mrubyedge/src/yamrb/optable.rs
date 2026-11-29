@@ -363,10 +363,10 @@ pub(crate) fn consume_expr(
             op_subi(vm, operand)?;
         }
         MUL => {
-            op_mul(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Mul)?;
         }
         DIV => {
-            op_div(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Div)?;
         }
         EQ => {
             op_eq(vm, operand)?;
@@ -2270,50 +2270,6 @@ pub(crate) fn op_addilv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 
 pub(crate) fn op_subilv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     math_immediate_to_local(vm, operand, false)
-}
-
-pub(crate) fn op_mul(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.take_current_regs(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => {
-            RObject::integer(n1 * n2).to_refcount_assigned()
-        }
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::float(n1 * n2).to_refcount_assigned(),
-        (RValue::Integer(n1), RValue::Float(n2)) => {
-            RObject::float(*n1 as f64 * n2).to_refcount_assigned()
-        }
-        (RValue::Float(n1), RValue::Integer(n2)) => {
-            RObject::float(n1 * *n2 as f64).to_refcount_assigned()
-        }
-        _ => mrb_funcall(vm, Some(val1), "*", &[val2])?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_div(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.take_current_regs(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => {
-            RObject::integer(n1 / n2).to_refcount_assigned()
-        }
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::float(n1 / n2).to_refcount_assigned(),
-        (RValue::Integer(n1), RValue::Float(n2)) => {
-            RObject::float(*n1 as f64 / n2).to_refcount_assigned()
-        }
-        (RValue::Float(n1), RValue::Integer(n2)) => {
-            RObject::float(n1 / *n2 as f64).to_refcount_assigned()
-        }
-        _ => mrb_funcall(vm, Some(val1), "/", &[val2])?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
 }
 
 /// Compares non-numeric operands by dispatching `<=>`, mirroring the `/`
