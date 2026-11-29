@@ -29,54 +29,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
     mrb_define_cmethod(
         vm,
         string_class.clone(),
-        "chomp",
-        Box::new(mrb_string_chomp),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "chomp!",
-        Box::new(mrb_string_chomp_self),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "lstrip",
-        Box::new(mrb_string_lstrip),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "lstrip!",
-        Box::new(mrb_string_lstrip_self),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "rstrip",
-        Box::new(mrb_string_rstrip),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "rstrip!",
-        Box::new(mrb_string_rstrip_self),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "strip",
-        Box::new(mrb_string_strip),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "strip!",
-        Box::new(mrb_string_strip_self),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
         "to_sym",
         Box::new(mrb_string_to_sym),
     );
@@ -85,30 +37,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         string_class.clone(),
         "intern",
         Box::new(mrb_string_to_sym),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "upcase",
-        Box::new(mrb_string_upcase),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "upcase!",
-        Box::new(mrb_string_upcase_self),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "downcase",
-        Box::new(mrb_string_downcase),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "downcase!",
-        Box::new(mrb_string_downcase_self),
     );
     mrb_define_cmethod(vm, string_class.clone(), "to_i", Box::new(mrb_string_to_i));
     mrb_define_cmethod(vm, string_class.clone(), "to_f", Box::new(mrb_string_to_f));
@@ -196,6 +124,31 @@ pub(crate) fn initialize_string(vm: &mut VM) {
     }
     mrb_define_cmethod(vm, string_class.clone(), "split", Box::new(split));
     mrb_define_cmethod(vm, string_class.clone(), "each_line", Box::new(each_line));
+    for name in [
+        "upcase",
+        "downcase",
+        "capitalize",
+        "reverse",
+        "chop",
+        "chomp",
+        "lstrip",
+        "rstrip",
+        "strip",
+    ] {
+        for bang in [false, true] {
+            let method = if bang {
+                format!("{name}!")
+            } else {
+                name.to_owned()
+            };
+            mrb_define_cmethod(
+                vm,
+                string_class.clone(),
+                &method,
+                Box::new(move |vm, args| transform(vm, args, name, bang)),
+            );
+        }
+    }
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
