@@ -395,25 +395,8 @@ pub fn mrb_define_method(vm: &mut VM, klass: impl AsModule, name: &str, method: 
 }
 
 pub fn mrb_define_class_cmethod(vm: &mut VM, klass: Rc<RClass>, name: &str, cmethod: RFn) {
-    let index = vm.register_fn(cmethod);
-    let method = RProc {
-        is_lambda: false,
-        return_target: None,
-        is_rb_func: false,
-        is_fnblock: false,
-        sym_id: Some(RSym::new(name.to_string())),
-        next: None,
-        irep: None,
-        func: Some(index),
-        environ: None,
-        block_self: None,
-        fast_op: None,
-        inline_attr: None,
-    };
-    let klass_singleton = RObject::class_singleton(klass, vm);
-    let mut procs = klass_singleton.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    let singleton = RObject::class_singleton(klass, vm);
+    mrb_define_cmethod(vm, singleton, name, cmethod);
 }
 
 /// Defines a singleton C method (native Rust function) on a specific Ruby object.
@@ -427,25 +410,8 @@ pub fn mrb_define_class_cmethod(vm: &mut VM, klass: Rc<RClass>, name: &str, cmet
 /// * `name` - The name of the method
 /// * `cmethod` - The native Rust function to bind as a singleton method
 pub fn mrb_define_singleton_cmethod(vm: &mut VM, dest: Rc<RObject>, name: &str, cmethod: RFn) {
-    let index = vm.register_fn(cmethod);
-    let method = RProc {
-        is_lambda: false,
-        return_target: None,
-        is_rb_func: false,
-        is_fnblock: false,
-        sym_id: Some(RSym::new(name.to_string())),
-        next: None,
-        irep: None,
-        func: Some(index),
-        environ: None,
-        block_self: None,
-        fast_op: None,
-        inline_attr: None,
-    };
-    let klass = dest.initialize_or_get_singleton_class(vm);
-    let mut procs = klass.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    let method = native_method(vm, name, cmethod);
+    mrb_define_singleton_method(vm, dest, name, method);
 }
 
 /// Defines a singleton Ruby method (RProc) on a specific Ruby object.
@@ -459,10 +425,8 @@ pub fn mrb_define_singleton_cmethod(vm: &mut VM, dest: Rc<RObject>, name: &str, 
 /// * `name` - The name of the method
 /// * `method` - The Ruby proc to bind as a singleton method
 pub fn mrb_define_singleton_method(vm: &mut VM, dest: Rc<RObject>, name: &str, method: RProc) {
-    let klass = dest.initialize_or_get_singleton_class(vm);
-    let mut procs = klass.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    let singleton = dest.initialize_or_get_singleton_class(vm);
+    mrb_define_method(vm, singleton, name, method);
 }
 
 /// Defines a C method (native Rust function) on a Ruby module.
@@ -474,24 +438,7 @@ pub fn mrb_define_singleton_method(vm: &mut VM, dest: Rc<RObject>, name: &str, m
 /// * `name` - The name of the method
 /// * `cmethod` - The native Rust function to bind as a method
 pub fn mrb_define_module_cmethod(vm: &mut VM, module: Rc<RModule>, name: &str, cmethod: RFn) {
-    let index = vm.register_fn(cmethod);
-    let method = RProc {
-        is_lambda: false,
-        return_target: None,
-        is_rb_func: false,
-        is_fnblock: false,
-        sym_id: Some(RSym::new(name.to_string())),
-        next: None,
-        irep: None,
-        func: Some(index),
-        environ: None,
-        block_self: None,
-        fast_op: None,
-        inline_attr: None,
-    };
-    let mut procs = module.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    mrb_define_cmethod(vm, module, name, cmethod);
 }
 
 /// Defines a Ruby method (RProc) on a Ruby module.
@@ -503,9 +450,7 @@ pub fn mrb_define_module_cmethod(vm: &mut VM, module: Rc<RModule>, name: &str, c
 /// * `name` - The name of the method
 /// * `method` - The Ruby proc to bind as a method
 pub fn mrb_define_module_method(vm: &mut VM, module: Rc<RModule>, name: &str, method: RProc) {
-    let mut procs = module.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    mrb_define_method(vm, module, name, method);
 }
 
 #[test]
