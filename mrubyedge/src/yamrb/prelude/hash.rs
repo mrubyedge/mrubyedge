@@ -28,13 +28,6 @@ type ResultValue = Result<Value, Error>;
 pub(crate) fn initialize_hash(vm: &mut VM) {
     let hash_class = vm.define_standard_class("Hash");
 
-    mrb_define_cmethod(
-        vm,
-        hash_class.clone(),
-        "has_value?",
-        Box::new(mrb_hash_has_value),
-    );
-    mrb_define_cmethod(vm, hash_class.clone(), "key", Box::new(mrb_hash_key));
     mrb_define_cmethod(vm, hash_class.clone(), "size", Box::new(mrb_hash_size));
     mrb_define_cmethod(vm, hash_class.clone(), "length", Box::new(mrb_hash_size));
     mrb_define_cmethod(vm, hash_class.clone(), "count", Box::new(mrb_hash_size));
@@ -103,6 +96,14 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
                 }
                 Ok(RObject::array(out).to_refcount_assigned())
             }),
+        );
+    }
+    for name in ["assoc", "rassoc", "has_value?", "key"] {
+        mrb_define_cmethod(
+            vm,
+            hash_class.clone(),
+            name,
+            Box::new(move |vm, args| scan(vm, args, name)),
         );
     }
 }
@@ -226,49 +227,7 @@ fn mrb_hash_size(vm: &mut VM, args: &[Value]) -> ResultValue {
 // Hash#empty?: Returns true if the hash contains no key-value pairs
 // Hash#has_key?: Returns true if the given key is present in the hash
 // Hash#has_value?: Returns true if the given value is present for some key in the hash
-fn mrb_hash_has_value(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let search_value = &args[0];
-    let hash = match &this.value {
-        RValue::Hash(h) => h,
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#has_value? must be called on a hash".to_string(),
-            ));
-        }
-    };
-
-    let search_eq = search_value.as_eq_value();
-    for (_, (_, value)) in hash.borrow().iter() {
-        if value.as_eq_value() == search_eq {
-            return Ok(RObject::boolean_rc(true));
-        }
-    }
-    Ok(RObject::boolean_rc(false))
-}
-
 // Hash#key: Returns the key of an occurrence of a given value
-fn mrb_hash_key(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let search_value = &args[0];
-    let hash = match &this.value {
-        RValue::Hash(h) => h,
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#key must be called on a hash".to_string(),
-            ));
-        }
-    };
-
-    let search_eq = search_value.as_eq_value();
-    for (_, (key, value)) in hash.borrow().iter() {
-        if value.as_eq_value() == search_eq {
-            return Ok(key.clone());
-        }
-    }
-    Ok(RObject::nil_rc())
-}
-
 // Hash#keys: Returns a new array populated with the keys from this hash
 // Hash#values: Returns a new array populated with the values from this hash
 // Hash#merge: Returns a new hash containing the contents of other_hash and the contents of self
@@ -580,4 +539,33 @@ fn merge(vm: &mut VM, args: &[Value], inplace: bool) -> ResultValue {
         }
     }
     Ok(target)
+}
+
+fn scan(vm: &mut VM, args: &[Value], method: &str) -> ResultValue {
+    let args = vm.native_args(args);
+    arity(args.len(), 1, 1)?;
+    let this = vm.getself()?;
+    let h = table(&this)?;
+    let version = h.borrow().version;
+    let pairs: Vec<_> = h.borrow().values().cloned().collect();
+    for entry in pairs {
+        let matched = match method {
+            "assoc" => equal(vm, &entry.0, &args[0], "eql?")?,
+            "rassoc" => equal(vm, &entry.1, &args[0], "eql?")?,
+            _ => equal(vm, &args[0], &entry.1, "==")?,
+        };
+        unchanged(h, version)?;
+        if matched {
+            return Ok(match method {
+                "key" => entry.0,
+                "has_value?" => RObject::boolean_rc(true),
+                _ => pair(entry),
+            });
+        }
+    }
+    Ok(if method == "has_value?" {
+        RObject::boolean_rc(false)
+    } else {
+        RObject::nil_rc()
+    })
 }
