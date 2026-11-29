@@ -351,13 +351,13 @@ pub(crate) fn consume_expr(
             op_blkpush(vm, operand)?;
         }
         ADD => {
-            op_add(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Add)?;
         }
         ADDI => {
             op_addi(vm, operand)?;
         }
         SUB => {
-            op_sub(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Sub)?;
         }
         SUBI => {
             op_subi(vm, operand)?;
@@ -2215,30 +2215,6 @@ pub(crate) fn op_blkpush(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn op_add(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.take_current_regs(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => RObject::integer_rc(n1 + n2),
-        (RValue::Float(n1), RValue::Float(n2)) => Rc::new(RObject::float(n1 + n2)),
-        (RValue::Integer(n1), RValue::Float(n2)) => Rc::new(RObject::float(*n1 as f64 + n2)),
-        (RValue::Float(n1), RValue::Integer(n2)) => Rc::new(RObject::float(n1 + *n2 as f64)),
-        (RValue::String(n1, _), RValue::String(n2, _)) => {
-            let mut bytes = n1.borrow().to_vec();
-            bytes.extend_from_slice(&n2.borrow());
-            Rc::new(RObject::string_from_vec(bytes))
-        }
-        _ => {
-            let args = vec![val2.clone()];
-            mrb_funcall(vm, Some(val1.clone()), "+", &args)?
-        }
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
 pub(crate) fn op_addi(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
     let a = a as usize;
@@ -2248,31 +2224,6 @@ pub(crate) fn op_addi(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         RValue::Integer(n) => RObject::integer_rc(*n + immediate).with_assigned_object_id(),
         RValue::Float(n) => RObject::float(n + immediate as f64).to_refcount_assigned(),
         _ => mrb_funcall(vm, Some(receiver), "+", &[RObject::integer_rc(immediate)])?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_sub(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.take_current_regs(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => {
-            RObject::integer(n1 - n2).to_refcount_assigned()
-        }
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::float(n1 - n2).to_refcount_assigned(),
-        (RValue::Integer(n1), RValue::Float(n2)) => {
-            RObject::float(*n1 as f64 - n2).to_refcount_assigned()
-        }
-        (RValue::Float(n1), RValue::Integer(n2)) => {
-            RObject::float(n1 - *n2 as f64).to_refcount_assigned()
-        }
-        _ => {
-            let args = vec![val2.clone()];
-            mrb_funcall(vm, Some(val1.clone()), "-", &args)?
-        }
     };
     vm.current_regs()[a].replace(result);
     Ok(())
