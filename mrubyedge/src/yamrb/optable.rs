@@ -2107,25 +2107,25 @@ pub(crate) fn op_karg(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 
 pub(crate) fn op_return(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let a = operand.as_b()? as usize;
-    let value = vm.current_regs()[a].clone();
-    do_return(vm, value)
+    let value = vm.get_current_regs_cloned(a)?;
+    return_from_method(vm, value)
 }
 
 pub(crate) fn op_retself(vm: &mut VM, _operand: &Fetched) -> Result<(), Error> {
-    let value = vm.current_regs()[0].clone();
-    do_return(vm, value)
+    let value = vm.getself()?;
+    return_from_method(vm, value)
 }
 
 pub(crate) fn op_retnil(vm: &mut VM, _operand: &Fetched) -> Result<(), Error> {
-    do_return(vm, Some(RObject::nil_rc()))
+    return_from_method(vm, RObject::nil_rc())
 }
 
 pub(crate) fn op_rettrue(vm: &mut VM, _operand: &Fetched) -> Result<(), Error> {
-    do_return(vm, Some(RObject::boolean_rc(true)))
+    return_from_method(vm, RObject::boolean_rc(true))
 }
 
 pub(crate) fn op_retfalse(vm: &mut VM, _operand: &Fetched) -> Result<(), Error> {
-    do_return(vm, Some(RObject::boolean_rc(false)))
+    return_from_method(vm, RObject::boolean_rc(false))
 }
 
 pub(crate) fn do_return(vm: &mut VM, value: Option<Rc<RObject>>) -> Result<(), Error> {
@@ -2162,8 +2162,6 @@ pub(crate) fn do_return(vm: &mut VM, value: Option<Rc<RObject>>) -> Result<(), E
     if vm.current_regs()[0].is_none() {
         unreachable!("debug");
     }
-
-    kwarg_op_return(vm);
 
     let cur = vm.current_breadcrumb.take().expect("not found breadcrumb");
     if let Some(upper) = &cur.as_ref().upper {
@@ -3141,4 +3139,14 @@ pub(crate) fn op_sdef(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 pub(crate) fn op_stop(vm: &mut VM, _operand: &Fetched) -> Result<(), Error> {
     vm.flag_preemption.set(true);
     Ok(())
+}
+
+fn return_from_method(vm: &mut VM, value: Rc<RObject>) -> Result<(), Error> {
+    if !vm.current_irep.catch_handlers.is_empty() {
+        let transfer = Error::BlockReturn(vm.frame_id(), value.clone());
+        if vm.find_unwind_handler(&transfer).is_some() {
+            return Err(transfer);
+        }
+    }
+    do_return(vm, Some(value))
 }

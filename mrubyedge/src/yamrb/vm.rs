@@ -765,7 +765,6 @@ impl VM {
 
         loop {
             if unwinding && let Some(e) = self.exception.clone() {
-                let operand = insn::Fetched::B(0);
                 // A break lands on the send recorded by OP_BREAK (see
                 // `break_landing`): unwind until the frame owning that crumb
                 // returns, then deliver the value into its return register.
@@ -811,7 +810,8 @@ impl VM {
                 let landed_on_anchor = break_landing.as_ref().is_some_and(|(target, _)| {
                     crumb_before.as_ref().is_some_and(|b| Rc::ptr_eq(b, target))
                 });
-                if op_return(self, &operand).is_err() {
+                let receiver = self.current_regs()[0].clone();
+                if super::optable::do_return(self, receiver).is_err() {
                     // The native caller restores its own register window and
                     // propagates the transfer. Never unwind through it here.
                     break;
@@ -861,7 +861,7 @@ impl VM {
                 }
                 eprintln!(
                     "{:?}: {:?} (pos={} len={})",
-                    op.code, &operand, op.pos, op.len
+                    op.code, operand, op.pos, op.len
                 );
             }
 
@@ -898,7 +898,7 @@ impl VM {
         retval
     }
 
-    fn find_unwind_handler(&self, error: &Error) -> Option<usize> {
+    pub(crate) fn find_unwind_handler(&self, error: &Error) -> Option<usize> {
         // PC points after the interrupted instruction. Jumps only run handlers
         // whose protected range they leave; returns and breaks skip rescues.
         let pc = self.pc.get();
