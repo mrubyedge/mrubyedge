@@ -5,7 +5,8 @@ use crate::{Error, yamrb::vm::Breadcrumb};
 use super::{
     optable::push_callinfo,
     value::{
-        FastOp, InlineAttr, RClass, RFn, RModule, RObject, RProc, RSym, RValue, resolve_method,
+        AsModule, FastOp, InlineAttr, RClass, RFn, RModule, RObject, RProc, RSym, RValue,
+        resolve_method,
     },
     vm::VM,
 };
@@ -346,83 +347,37 @@ pub fn mrb_call_p(vm: &mut VM, recv: Rc<RObject>) {
 /// * `klass` - The class to define the method on
 /// * `name` - The name of the method
 /// * `cmethod` - The native Rust function to bind as a method
-pub fn mrb_define_cmethod(vm: &mut VM, klass: Rc<RClass>, name: &str, cmethod: RFn) {
-    let index = vm.register_fn(cmethod);
-    let method = RProc {
-        is_lambda: false,
-        return_target: None,
-        is_rb_func: false,
-        is_fnblock: false,
-        sym_id: Some(RSym::new(name.to_string())),
-        next: None,
-        irep: None,
-        func: Some(index),
-        environ: None,
-        block_self: None,
-        fast_op: None,
-        inline_attr: None,
-    };
-    let mut procs = klass.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+pub fn mrb_define_cmethod(vm: &mut VM, klass: impl AsModule, name: &str, cmethod: RFn) {
+    let method = native_method(vm, name, cmethod);
+    mrb_define_method(vm, klass, name, method);
 }
 
 /// Like [`mrb_define_cmethod`], but tags the method as an attribute accessor
 /// so send-site cache hits can run the ivar access inline.
 pub fn mrb_define_cmethod_attr(
     vm: &mut VM,
-    klass: Rc<RClass>,
+    klass: impl AsModule,
     name: &str,
     attr: InlineAttr,
     cmethod: RFn,
 ) {
-    let index = vm.register_fn(cmethod);
-    let method = RProc {
-        is_lambda: false,
-        return_target: None,
-        is_rb_func: false,
-        is_fnblock: false,
-        sym_id: Some(RSym::new(name.to_string())),
-        next: None,
-        irep: None,
-        func: Some(index),
-        environ: None,
-        block_self: None,
-        fast_op: None,
-        inline_attr: Some(Rc::new(attr)),
-    };
-    let mut procs = klass.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    let mut method = native_method(vm, name, cmethod);
+    method.inline_attr = Some(Rc::new(attr));
+    mrb_define_method(vm, klass, name, method);
 }
 
 /// Like [`mrb_define_cmethod`], but tags the method for the inline numeric
 /// send fast path.
 pub fn mrb_define_cmethod_fast(
     vm: &mut VM,
-    klass: Rc<RClass>,
+    klass: impl AsModule,
     name: &str,
     fast_op: FastOp,
     cmethod: RFn,
 ) {
-    let index = vm.register_fn(cmethod);
-    let method = RProc {
-        is_lambda: false,
-        return_target: None,
-        is_rb_func: false,
-        is_fnblock: false,
-        sym_id: Some(RSym::new(name.to_string())),
-        next: None,
-        irep: None,
-        func: Some(index),
-        environ: None,
-        block_self: None,
-        inline_attr: None,
-        fast_op: Some(fast_op),
-    };
-    let mut procs = klass.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    let mut method = native_method(vm, name, cmethod);
+    method.fast_op = Some(fast_op);
+    mrb_define_method(vm, klass, name, method);
 }
 
 /// Defines a Ruby method (RProc) on a Ruby class.
@@ -433,9 +388,9 @@ pub fn mrb_define_cmethod_fast(
 /// * `klass` - The class to define the method on
 /// * `name` - The name of the method
 /// * `method` - The Ruby proc to bind as a method
-pub fn mrb_define_method(vm: &mut VM, klass: Rc<RClass>, name: &str, method: RProc) {
-    let mut procs = klass.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
+pub fn mrb_define_method(vm: &mut VM, klass: impl AsModule, name: &str, method: RProc) {
+    let module = klass.as_module();
+    module.procs.borrow_mut().insert(name.to_owned(), method);
     vm.bump_method_version();
 }
 
@@ -574,4 +529,12 @@ fn test_mrb_inspect() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(updated.object_id.get(), old_top_self.object_id.get());
 
     Ok(())
+}
+
+fn native_method(vm: &mut VM, name: &str, cmethod: RFn) -> RProc {
+    RProc {
+        sym_id: Some(RSym::new(name.to_string())),
+        func: Some(vm.register_fn(cmethod)),
+        ..RProc::default()
+    }
 }
