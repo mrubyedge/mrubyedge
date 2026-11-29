@@ -3013,19 +3013,9 @@ pub(crate) fn op_undef(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let a = operand.as_b()?;
     let sym = vm.current_irep.syms[a as usize].clone();
 
-    let owner = vm.target_class.clone();
-    match &owner {
-        TargetContext::Class(klass) => {
-            let mut procs = klass.procs.borrow_mut();
-            procs.remove(&sym.name);
-        }
-        TargetContext::Module(module) => {
-            let mut procs = module.procs.borrow_mut();
-            procs.remove(&sym.name);
-        }
-    };
-    vm.bump_method_version();
-    Ok(())
+    let owner = super::prelude::module::current_module(vm);
+    RObject::class_or_module(owner.clone(), vm).check_frozen()?;
+    super::prelude::module::undef(vm, &owner, &sym.name)
 }
 
 pub(crate) fn op_sclass(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
@@ -3034,19 +3024,24 @@ pub(crate) fn op_sclass(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         .take()
         .expect("SCLASS: operand too short");
     let singleton_class = match val.tt {
+        RType::Integer | RType::Symbol | RType::Float => return Err(Error::TypeMismatch),
+        RType::Nil | RType::Bool => val.get_class(vm),
         RType::Class | RType::Module => val.initialize_or_get_singleton_class_for_class(vm),
         _ => val.initialize_or_get_singleton_class(vm),
     };
-    let robj = RObject::class(singleton_class.clone(), vm);
+    let robj = RObject::class(singleton_class, vm);
+    if val.is_frozen() && !val.is_immediate() {
+        robj.freeze()
+    }
     vm.current_regs()[a].replace(robj);
     Ok(())
 }
 
 pub(crate) fn op_tclass(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let a = operand.as_b()? as usize;
-    let val: Rc<RObject> = match &vm.target_class {
-        TargetContext::Class(klass) => RObject::class(klass.clone(), vm),
-        TargetContext::Module(module) => Rc::new(module.clone().into()),
+    let val: Rc<RObject> = match vm.target_class.clone() {
+        TargetContext::Class(klass) => RObject::class(klass, vm),
+        TargetContext::Module(module) => RObject::class_or_module(module, vm),
     };
     vm.current_regs()[a].replace(val);
     Ok(())
@@ -3068,15 +3063,14 @@ pub(crate) fn op_tdef(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b, c) = operand.as_bbb()?;
     let sym = vm.current_irep.syms[b as usize].clone();
     let method = method_from_irep(vm, c as usize, sym.clone());
-    match vm.target_class.clone() {
-        TargetContext::Class(klass) => {
-            klass.procs.borrow_mut().insert(sym.name.clone(), method);
-        }
-        TargetContext::Module(module) => {
-            module.procs.borrow_mut().insert(sym.name.clone(), method);
-        }
-    }
-    vm.bump_method_version();
+    let owner = super::prelude::module::current_module(vm);
+    super::prelude::module::install_method(
+        vm,
+        &owner,
+        &sym.name,
+        method,
+        vm.default_visibility.get(),
+    )?;
     vm.current_regs()[a as usize].replace(RObject::symbol(sym).to_refcount_assigned());
     Ok(())
 }
@@ -3090,11 +3084,13 @@ pub(crate) fn op_sdef(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         RType::Class | RType::Module => target.initialize_or_get_singleton_class_for_class(vm),
         _ => target.initialize_or_get_singleton_class(vm),
     };
-    singleton
-        .procs
-        .borrow_mut()
-        .insert(sym.name.clone(), method);
-    vm.bump_method_version();
+    super::prelude::module::install_method(
+        vm,
+        &singleton.module,
+        &sym.name,
+        method,
+        Visibility::Public,
+    )?;
     vm.current_regs()[a as usize].replace(RObject::symbol(sym).to_refcount_assigned());
     Ok(())
 }

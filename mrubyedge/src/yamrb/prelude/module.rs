@@ -26,6 +26,8 @@ pub(crate) fn arity(given: usize, min: usize, max: usize) -> Result<(), Error> {
 
 pub(crate) fn initialize_module(vm: &mut VM) {
     let module_class = vm.define_standard_class("Module");
+    mrb_define_cmethod(vm, module_class.clone(), "remove_method", Box::new(remove_method));
+    mrb_define_cmethod(vm, module_class.clone(), "undef_method", Box::new(undef_method));
     mrb_define_cmethod(vm, module_class.clone(), "alias_method", Box::new(alias_method));
     mrb_define_cmethod(vm, module_class.clone(), "include?", Box::new(includes));
     mrb_define_cmethod(vm, module_class.clone(), "prepend", Box::new(prepend));
@@ -415,5 +417,41 @@ fn alias_method(vm: &mut VM, args: &[Value]) -> ResultValue {
         &args[0].intern()?.name,
         &args[1].intern()?.name,
     )?;
+    Ok(recv)
+}
+
+pub(crate) fn undef(vm: &mut VM, module: &Rc<RModule>, name: &str) -> Result<(), Error> {
+    if module.lookup(name, true).is_none() {
+        return Err(Error::NameError(name.into()));
+    }
+    module.procs.borrow_mut().remove(name);
+    module.undefined.borrow_mut().insert(name.into());
+    vm.bump_method_version();
+    Ok(())
+}
+
+fn undef_method(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let recv = vm.getself()?;
+    recv.check_frozen()?;
+    for arg in args {
+        undef(vm, &recv.namespace()?, &arg.intern()?.name)?;
+    }
+    Ok(recv)
+}
+
+fn remove_method(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let recv = vm.getself()?;
+    recv.check_frozen()?;
+    let module = recv.namespace()?;
+    for arg in args {
+        let name = arg.intern()?.name;
+        module
+            .procs
+            .borrow_mut()
+            .remove(&name)
+            .ok_or(Error::NameError(name.clone()))?;
+        module.visibility.borrow_mut().remove(&name);
+        vm.bump_method_version();
+    }
     Ok(recv)
 }
