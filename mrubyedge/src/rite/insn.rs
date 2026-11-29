@@ -537,6 +537,19 @@ impl Format {
     }
 }
 
+pub(crate) fn decode(bin: &mut &[u8]) -> Result<(OpCode, Fetched), Error> {
+    let raw = byte(bin)? as u8;
+    let op = OpCode::try_from(raw)?;
+    let (raw, prefix) = match op {
+        OpCode::EXT1 | OpCode::EXT2 | OpCode::EXT3 => (byte(bin)? as u8, Some(op)),
+        _ => (raw, None),
+    };
+    Ok((
+        OpCode::try_from(raw)?,
+        FORMATS[raw as usize].fetch(bin, prefix)?,
+    ))
+}
+
 type FetchFn = fn(&mut &[u8]) -> Result<Fetched, Error>;
 
 macro_rules! formats {

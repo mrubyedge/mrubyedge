@@ -29,7 +29,7 @@ pub(crate) fn fnv_hash(name: &str) -> u64 {
     h.finish()
 }
 
-const MAX_REGS_SIZE: usize = 256;
+const INITIAL_REGISTERS: usize = 256;
 
 #[derive(Debug, Clone)]
 pub enum TargetContext {
@@ -101,7 +101,7 @@ pub struct VM {
     pub bytecode: Vec<u8>,
     pub current_irep: Rc<IREP>,
     pub pc: Cell<usize>,
-    pub regs: [Option<Rc<RObject>>; MAX_REGS_SIZE],
+    pub regs: Vec<Option<Rc<RObject>>>,
     pub current_regs_offset: usize,
     pub current_callinfo: Option<Rc<CALLINFO>>,
     /// Argument count of the running frame. `call_block` hides the callinfo
@@ -329,7 +329,7 @@ impl VM {
         let bytecode = Vec::new();
         let current_irep = irep.clone();
         let pc = Cell::new(0);
-        let regs: [Option<Rc<RObject>>; MAX_REGS_SIZE] = [const { None }; MAX_REGS_SIZE];
+        let regs = vec![None; INITIAL_REGISTERS.max(irep.nregs + 2)];
         let current_regs_offset = 0;
         let current_callinfo = None;
         let current_n_args = Cell::new(0);
@@ -834,7 +834,15 @@ impl VM {
             .map(|ch| ch.target)
     }
 
+    pub(crate) fn ensure_registers(&mut self, count: usize) {
+        let end = self.current_regs_offset + count;
+        if end > self.regs.len() {
+            self.regs.resize(end.max(self.regs.len() * 2), None);
+        }
+    }
+
     pub(crate) fn current_regs(&mut self) -> &mut [Option<Rc<RObject>>] {
+        self.ensure_registers(self.current_irep.nregs + 2);
         &mut self.regs[self.current_regs_offset..]
     }
 
@@ -1098,11 +1106,11 @@ fn interpret_insn(mut insns: &[u8]) -> Vec<Op> {
     let mut pos: usize = 0;
     let mut ops = Vec::new();
     while !insns.is_empty() {
-        let op = insns[0];
-        let opcode: insn::OpCode = op.try_into().unwrap();
-        let fetched = insn::FETCH_TABLE[op as usize](&mut insns).unwrap();
-        ops.push(Op::new(opcode, fetched, pos, 1 + fetched.len()));
-        pos += 1 + fetched.len();
+        let remaining = insns.len();
+        let (opcode, fetched) = insn::decode(&mut insns).expect("invalid instruction");
+        let len = remaining - insns.len();
+        ops.push(Op::new(opcode, fetched, pos, len));
+        pos += len;
     }
     ops
 }
