@@ -26,6 +26,19 @@ pub(crate) fn arity(given: usize, min: usize, max: usize) -> Result<(), Error> {
 
 pub(crate) fn initialize_module(vm: &mut VM) {
     let module_class = vm.define_standard_class("Module");
+    mrb_define_cmethod(vm, module_class.clone(), "module_function", Box::new(module_function));
+    for (name, visibility) in [
+        ("public", Visibility::Public),
+        ("protected", Visibility::Protected),
+        ("private", Visibility::Private),
+    ] {
+        mrb_define_cmethod(
+            vm,
+            module_class.clone(),
+            name,
+            Box::new(move |vm, args| set_visibility(vm, args, visibility)),
+        );
+    }
     mrb_define_cmethod(vm, module_class.clone(), "define_method", Box::new(define_method));
     mrb_define_cmethod(vm, module_class.clone(), "module_eval", Box::new(module_eval));
     mrb_define_cmethod(vm, module_class.clone(), "class_eval", Box::new(module_eval));
@@ -500,4 +513,53 @@ fn define_method(vm: &mut VM, args: &[Value]) -> ResultValue {
         body_visibility(vm, &module),
     )?;
     Ok(RObject::symbol(name).to_refcount_assigned())
+}
+
+fn set_visibility(vm: &mut VM, args: &[Value], visibility: Visibility) -> ResultValue {
+    let recv = vm.getself()?;
+    let module = recv.namespace()?;
+    if args.is_empty() {
+        vm.default_visibility.set(visibility);
+    } else {
+        recv.check_frozen()?;
+        let args = if let [value] = args
+            && let RValue::Array(items) = &value.value
+        {
+            items.borrow().clone()
+        } else {
+            args.to_vec()
+        };
+        for arg in args {
+            let name = arg.intern()?.name;
+            let method = module
+                .procs
+                .borrow()
+                .get(&name)
+                .cloned()
+                .or_else(|| module.lookup(&name, true).map(|(_, m)| m))
+                .ok_or_else(|| Error::NameError(name.clone()))?;
+            module.procs.borrow_mut().insert(name.clone(), method);
+            module.visibility.borrow_mut().insert(name, visibility);
+        }
+        vm.bump_method_version();
+    }
+    Ok(recv)
+}
+
+fn module_function(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let recv = vm.getself()?;
+    let RValue::Module(module) = &recv.value else {
+        return Err(Error::TypeMismatch);
+    };
+    if args.is_empty() {
+        vm.default_visibility.set(Visibility::ModuleFunction);
+    }
+    for arg in args {
+        let name = arg.intern()?.name;
+        let (_, method) = module
+            .lookup(&name, true)
+            .ok_or_else(|| Error::NameError(name.clone()))?;
+        install_method(vm, module, &name, method, Visibility::ModuleFunction)?;
+    }
+    Ok(recv)
 }
