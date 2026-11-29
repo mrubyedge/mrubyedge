@@ -4,7 +4,7 @@ use crate::{
     Error,
     yamrb::{
         helpers::{
-            mrb_call_block_breakable, mrb_define_cmethod, mrb_define_cmethod_fast, mrb_funcall, mrb_funcall_with_block,
+            mrb_call_block_breakable, mrb_call_block_under, mrb_define_cmethod, mrb_define_cmethod_fast, mrb_funcall, mrb_funcall_with_block,
         },
         value::*,
         vm::VM,
@@ -12,6 +12,7 @@ use crate::{
 };
 
 type Value = Rc<RObject>;
+type NativeMethod = fn(&mut VM, &[Value]) -> ResultValue;
 type ResultValue = Result<Value, Error>;
 
 pub(crate) fn initialize_object(vm: &mut VM) {
@@ -72,7 +73,22 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
     mrb_define_cmethod(vm, object_class.clone(), "instance_variable_get", Box::new(ivar_get));
     mrb_define_cmethod(vm, object_class.clone(), "respond_to_missing?", Box::new(mrb_object_nil_p));
     mrb_define_cmethod(vm, object_class.clone(), "send", Box::new(object_send));
-    mrb_define_cmethod(vm, object_class.clone(), "__send__", Box::new(object_send));
+        let basic = vm.get_class_by_name("BasicObject");
+    let basic_methods: &[(&str, NativeMethod)] = &[
+        ("==", mrb_object_double_eq),
+        ("!", negate),
+        ("equal?", identity),
+        ("__id__", mrb_object_object_id),
+        ("__send__", object_send),
+        ("initialize", mrb_object_initialize),
+        ("method_missing", mrb_object_method_missing),
+        ("instance_eval", instance_eval),
+    ];
+    for &(name, f) in basic_methods {
+        mrb_define_cmethod(vm, basic.clone(), name, Box::new(f));
+    }
+    mrb_define_cmethod_fast(vm, basic, "!=", FastOp::NumNe, Box::new(mrb_object_not_eq));
+
     vm.object_class.mixed_in_modules.borrow_mut().push(object_class.clone());
     #[cfg(feature = "wasi")]
     {
@@ -86,26 +102,7 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
         );
     }
 
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "initialize",
-        Box::new(mrb_object_initialize),
-    );
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "==",
-        Box::new(mrb_object_double_eq),
-    );
-    mrb_define_cmethod_fast(
-        vm,
-        object_class.clone(),
-        "!=",
-        FastOp::NumNe,
-        Box::new(mrb_object_not_eq),
-    );
-    mrb_define_cmethod(
+                mrb_define_cmethod(
         vm,
         object_class.clone(),
         "===",
@@ -117,13 +114,7 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
         "object_id",
         Box::new(mrb_object_object_id),
     );
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "__id__",
-        Box::new(mrb_object_object_id),
-    );
-    mrb_define_cmethod(vm, object_class.clone(), "to_s", Box::new(mrb_object_to_s));
+        mrb_define_cmethod(vm, object_class.clone(), "to_s", Box::new(mrb_object_to_s));
     mrb_define_cmethod(
         vm,
         object_class.clone(),
@@ -170,13 +161,7 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
         FastOp::NumCmp,
         Box::new(mrb_object_compare),
     );
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "method_missing",
-        Box::new(mrb_object_method_missing),
-    );
-    mrb_define_cmethod(
+        mrb_define_cmethod(
         vm,
         object_class.clone(),
         "extend",
@@ -1135,4 +1120,33 @@ fn remove_ivar(vm: &mut VM, args: &[Value]) -> ResultValue {
         .borrow_mut()
         .remove(&name)
         .ok_or_else(|| Error::NameError(format!("instance variable {name} not defined")))
+}
+
+fn identity(vm: &mut VM, args: &[Value]) -> ResultValue {
+    super::module::arity(args.len(), 1, 1)?;
+    Ok(RObject::boolean_rc(vm.getself()?.same_identity(&args[0])))
+}
+
+fn negate(vm: &mut VM, _: &[Value]) -> ResultValue {
+    Ok(RObject::boolean_rc(vm.getself()?.is_falsy()))
+}
+
+fn instance_eval(vm: &mut VM, _: &[Value]) -> ResultValue {
+    let recv = vm.getself()?;
+    let block = vm
+        .native_block
+        .clone()
+        .ok_or_else(|| Error::ArgumentError("no block given".into()))?;
+    let sc = if matches!(recv.value, RValue::Class(_) | RValue::Module(_)) {
+        recv.initialize_or_get_singleton_class_for_class(vm)
+    } else {
+        recv.initialize_or_get_singleton_class(vm)
+    };
+    mrb_call_block_under(
+        vm,
+        block,
+        recv.clone(),
+        std::slice::from_ref(&recv),
+        crate::yamrb::vm::TargetContext::Class(sc),
+    )
 }
