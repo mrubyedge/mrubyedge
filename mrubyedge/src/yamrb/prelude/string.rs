@@ -221,7 +221,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         "inspect",
         Box::new(mrb_string_inspect),
     );
-    mrb_define_cmethod(vm, string_class.clone(), "to_s", Box::new(object::mrb_self));
     super::module::mrb_include_module(&string_class, vm.get_module_by_name("Comparable")).unwrap();
     mrb_define_cmethod(
         vm,
@@ -237,11 +236,21 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         Box::new(replace),
     );
     mrb_define_cmethod(vm, string_class.clone(), "replace", Box::new(replace));
+    mrb_define_cmethod(vm, string_class.clone(), "<=>", Box::new(compare));
+    mrb_define_cmethod(vm, string_class.clone(), "==", Box::new(equal));
+    mrb_define_cmethod(vm, string_class.clone(), "eql?", Box::new(equal));
+    mrb_define_cmethod(vm, string_class.clone(), "hash", Box::new(hash));
+    mrb_define_cmethod(
+        vm,
+        string_class.clone(),
+        "to_s",
+        Box::new(super::object::mrb_self),
+    );
 }
 
-pub fn mrb_string_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    Ok(Rc::new(RObject::string(format!("\"{}\"", this))))
+pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    Ok(text(&inspect_bytes(&data(&this)?, this.string_is_utf8()?)))
 }
 
 pub fn mrb_string_new(_vm: &mut VM, args: &[Value]) -> ResultValue {
@@ -839,4 +848,56 @@ fn initialize(vm: &mut VM, args: &[Value]) -> ResultValue {
         return vm.getself();
     }
     replace(vm, args)
+}
+
+fn compare(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    let other = arg(args)?;
+    match (&this.value, &other.value) {
+        (RValue::String(a, _), RValue::String(b, _)) => {
+            Ok(RObject::integer_rc(a.borrow().cmp(&b.borrow()) as i64))
+        }
+        _ => Ok(RObject::nil_rc()),
+    }
+}
+
+fn equal(vm: &mut VM, args: &[Value]) -> ResultValue {
+    Ok(RObject::boolean_rc(matches!(
+        compare(vm, args)?.value,
+        RValue::Integer(0)
+    )))
+}
+
+fn hash(vm: &mut VM, _: &[Value]) -> ResultValue {
+    use std::hash::Hasher;
+    let mut hash = fnv::FnvHasher::default();
+    let this = vm.getself()?;
+    hash.write(&borrowed_bytes(&this)?);
+    Ok(RObject::integer_rc(hash.finish() as i64))
+}
+
+pub(crate) fn inspect_bytes(bytes: &[u8], utf8: bool) -> String {
+    use std::fmt::Write;
+    let mut result = String::from("\"");
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        let size = width(&bytes[i..], utf8);
+        match byte {
+            b'"' => result.push_str("\\\""),
+            b'\\' => result.push_str("\\\\"),
+            b'\n' => result.push_str("\\n"),
+            b'\r' => result.push_str("\\r"),
+            b'\t' => result.push_str("\\t"),
+            b'#' if matches!(bytes.get(i + 1), Some(b'{' | b'@' | b'$')) => result.push_str("\\#"),
+            32..=126 => result.push(char::from(byte)),
+            _ if size > 1 => result.push_str(std::str::from_utf8(&bytes[i..i + size]).unwrap()),
+            _ => {
+                write!(result, "\\x{byte:02X}").unwrap();
+            }
+        }
+        i += size;
+    }
+    result.push('"');
+    result
 }
