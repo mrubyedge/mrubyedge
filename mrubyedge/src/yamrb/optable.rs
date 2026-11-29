@@ -1438,7 +1438,7 @@ pub(crate) fn do_op_send_with_id(
         None => {
             let resolved = resolve_method(&klass, &method_id.name)
                 .or_else(|| {
-                    unshift_method_name(vm, &method_id, a as usize, n + k * 2 + 1);
+                    unshift_method_name(vm, &method_id, a as usize, n);
                     n += 1;
                     via_method_missing = true;
                     resolve_method(&klass, "method_missing")
@@ -1466,8 +1466,15 @@ pub(crate) fn do_op_send_with_id(
         }
     };
 
-    vm.kargs.replace(keywords);
-
+    if recv_index != 0 && !via_method_missing {
+        super::prelude::module::check_visible(
+            vm,
+            &owner_module,
+            &method_id.name,
+            &recv,
+            matches!(vm.current_irep.code[site].code, OpCode::GETIDX0),
+        )?;
+    }
     // Inline send paths, cache hits only: the first (cold) call runs the real
     // method; once the site is warm and the version/class guards hold, tagged
     // methods execute inline — attribute accessors touch the ivar directly,
@@ -1479,17 +1486,10 @@ pub(crate) fn do_op_send_with_id(
         && k == 0
         && blk_index.is_none()
     {
-        if recv_index != 0 && !via_method_missing {
-            super::prelude::module::check_visible(
-                vm,
-                &owner_module,
-                &method_id.name,
-                &recv,
-                matches!(vm.current_irep.code[site].code, OpCode::GETIDX0),
-            )?;
-        }
-
         if let Some(attr) = &method.inline_attr {
+            if attr.setter {
+                recv.check_frozen()?;
+            }
             if try_inline_attr(vm, &recv, attr, a as usize, n, block_index) {
                 vm.attr_inline_hits.set(vm.attr_inline_hits.get() + 1);
                 return Ok(());
@@ -1512,6 +1512,7 @@ pub(crate) fn do_op_send_with_id(
         }
     }
 
+    vm.kargs.replace(keywords);
     let upper = vm.current_breadcrumb.take();
     let new_breadcrumb = Rc::new(Breadcrumb {
         upper,
