@@ -899,3 +899,80 @@ fn ord(vm: &mut VM, _: &[Value]) -> ResultValue {
         .map_or(first as u32, |c| c as u32);
     Ok(RObject::integer_rc(i64::from(cp)))
 }
+
+fn normal(index: i64, end: usize) -> Option<usize> {
+    let n = if index < 0 {
+        (end as i64).checked_add(index)?
+    } else {
+        index
+    };
+    usize::try_from(n).ok().filter(|&v| v <= end)
+}
+
+fn selection(
+    s: &[u8],
+    utf8: bool,
+    args: &[Value],
+    allow_string: bool,
+    append: bool,
+) -> Result<Option<Range<usize>>, Error> {
+    arity(args.len(), 1, 2)?;
+    if let [needle] = args
+        && let RValue::String(pattern, _) = &needle.value
+        && allow_string
+    {
+        let pattern = pattern.borrow();
+        let offsets = boundaries(s, utf8);
+        if utf8 && std::str::from_utf8(&pattern).is_err() {
+            return Ok(None);
+        }
+        return Ok(offsets
+            .into_iter()
+            .find(|&offset| s[offset..].starts_with(&pattern))
+            .map(|start| start..start + pattern.len()));
+    }
+    let offsets = boundaries(s, utf8);
+    let len = offsets.len() - 1;
+    let (start, end) = match args {
+        [range] if matches!(range.value, RValue::Range(..)) => {
+            let RValue::Range(first, last, exclude) = &range.value else {
+                unreachable!()
+            };
+            let Some(start) = normal(
+                if first.is_nil() {
+                    0
+                } else {
+                    as_integer(first)?
+                },
+                len,
+            ) else {
+                return Ok(None);
+            };
+            let end = if last.is_nil() {
+                len as i64
+            } else {
+                let pos = as_integer(last)?;
+                let pos = if pos < 0 { pos + len as i64 } else { pos };
+                pos.saturating_add(i64::from(!*exclude))
+                    .clamp(start as i64, len as i64)
+            };
+            (start, end as usize)
+        }
+        [position, ..] => {
+            let Some(start) = normal(as_integer(position)?, len) else {
+                return Ok(None);
+            };
+            let count = if args.len() == 2 {
+                as_integer(&args[1])?
+            } else {
+                1
+            };
+            if count < 0 || (args.len() == 1 && start == len && !append) {
+                return Ok(None);
+            }
+            (start, start.saturating_add(count as usize).min(len))
+        }
+        _ => unreachable!(),
+    };
+    Ok(Some(offsets[start]..offsets[end]))
+}
