@@ -88,19 +88,21 @@ fn mrb_symbol_to_s(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Er
 
 fn mrb_symbol_to_proc(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let method_name: String = vm.getself()?.as_ref().try_into()?;
-    let rfn: RFn = Box::new(move |vm: &mut VM, args: &[Rc<RObject>]| {
-        let recv = args
-            .first()
-            .cloned()
-            .ok_or_else(|| Error::ArgumentError("no receiver given".to_string()))?;
-        let method_args = if args.len() > 1 { &args[1..] } else { &[] };
-        mrb_funcall(vm, Some(recv), &method_name, method_args)
-    });
-    vm.push_fnblock(Rc::new(rfn))?;
-    let block = RProc {
-        is_fnblock: true,
-        block_self: vm.getself().ok(),
-        ..RProc::default()
-    };
-    Ok(RObject::proc(block).to_refcount_assigned())
+    mrb_native_proc(
+        vm,
+        Box::new(move |vm, args| {
+            let (receiver, arguments) = vm
+                .native_args(args)
+                .split_first()
+                .ok_or_else(|| Error::ArgumentError("no receiver given".into()))?;
+            vm.forward_keywords();
+            mrb_funcall_with_block(
+                vm,
+                Some(receiver.clone()),
+                &method_name,
+                arguments,
+                vm.native_block.clone(),
+            )
+        }),
+    )
 }
