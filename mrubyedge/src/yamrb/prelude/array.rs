@@ -71,7 +71,6 @@ pub(crate) fn initialize_array(vm: &mut VM) {
         "unshift",
         Box::new(mrb_array_unshift),
     );
-    mrb_define_cmethod(vm, array_class.clone(), "dup", Box::new(mrb_array_dup));
     mrb_define_cmethod(
         vm,
         array_class.clone(),
@@ -164,6 +163,82 @@ pub(crate) fn initialize_array(vm: &mut VM) {
             let new = mrb_array_new(vm, args)?;
             *recv.array_borrow_mut()? = new.as_ref().try_into()?;
             Ok(recv)
+        }),
+    );
+    mrb_define_cmethod(
+        vm,
+        array_class.clone(),
+        "replace",
+        Box::new(|vm, args| {
+            let recv = vm.getself()?;
+            let [other] = vm.native_args(args) else {
+                return Err(Error::ArgumentError("expected one argument".into()));
+            };
+            let items = other.as_ref().try_into()?;
+            *recv.array_borrow_mut()? = items;
+            Ok(recv)
+        }),
+    );
+    for name in ["reverse", "reverse!"] {
+        mrb_define_cmethod(
+            vm,
+            array_class.clone(),
+            name,
+            Box::new(move |vm, args| {
+                super::module::arity(vm.native_args(args).len(), 0, 0)?;
+                let recv = vm.getself()?;
+                if name == "reverse!" {
+                    recv.array_borrow_mut()?.reverse();
+                    Ok(recv)
+                } else {
+                    let mut items: Vec<Rc<RObject>> = recv.as_ref().try_into()?;
+                    items.reverse();
+                    Ok(RObject::array(items).to_refcount_assigned())
+                }
+            }),
+        );
+    }
+    mrb_define_cmethod(
+        vm,
+        array_class.clone(),
+        "concat",
+        Box::new(|vm, args| {
+            let recv = vm.getself()?;
+            recv.check_frozen()?;
+            for other in vm.native_args(args) {
+                let items: Vec<Rc<RObject>> = other.as_ref().try_into()?;
+                recv.array_borrow_mut()?.extend(items);
+            }
+            Ok(recv)
+        }),
+    );
+    mrb_define_cmethod(
+        vm,
+        array_class.clone(),
+        "*",
+        Box::new(|vm, args| {
+            let [arg] = vm.native_args(args) else {
+                return Err(Error::ArgumentError("expected one argument".into()));
+            };
+            if matches!(arg.value, RValue::String(..)) {
+                return mrb_array_join(vm, args);
+            }
+            let repeats = usize::try_from(index_number(arg)?)
+                .map_err(|_| Error::ArgumentError("negative argument".into()))?;
+            let items: Vec<Rc<RObject>> = vm.getself()?.as_ref().try_into()?;
+            let len = items
+                .len()
+                .checked_mul(repeats)
+                .ok_or_else(|| Error::RangeError("array size too big".into()))?;
+            let mut out = Vec::new();
+            out.try_reserve(len)
+                .map_err(|_| Error::RangeError("array size too big".into()))?;
+            if !items.is_empty() {
+                for _ in 0..repeats {
+                    out.extend_from_slice(&items);
+                }
+            }
+            Ok(RObject::array(out).to_refcount_assigned())
         }),
     );
 }
@@ -626,11 +701,6 @@ fn mrb_array_unshift(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
 }
 
 // Array#dup: Returns a shallow copy of the array
-fn mrb_array_dup(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: Vec<Rc<RObject>> = vm.getself()?.as_ref().try_into()?;
-    Ok(Rc::new(RObject::array(this)))
-}
-
 // Array#uniq!: Removes duplicate elements from self (destructive)
 fn mrb_array_uniq_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
