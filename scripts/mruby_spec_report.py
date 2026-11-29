@@ -232,6 +232,8 @@ def main():
     extension = {'markdown': 'md', 'json': 'json', 'html': 'html'}[args.format]
     output = (args.output or ROOT / f'target/mruby-spec-report.{extension}').resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
+    from mruby_spec_compiler import compiler
+    mrbc = compiler()
     binary = build(args)
     logs = Path(tempfile.mkdtemp(prefix='mruby-spec-logs-', dir=output.parent))
     git = lambda *cmd: subprocess.check_output(['git', *cmd], cwd=ROOT, text=True).strip()
@@ -247,7 +249,7 @@ def main():
         log = logs / (filename + '.log')
         events.touch()
         env = os.environ.copy()
-        env.update(MRUBYEDGE_SPEC_CHILD=test, MRUBYEDGE_SPEC_EVENTS=str(events))
+        env.update(MRUBYEDGE_SPEC_CHILD=test, MRUBYEDGE_SPEC_EVENTS=str(events), MRUBYEDGE_SPEC_MRBC=str(mrbc))
         start = time.monotonic()
         timed_out = False
         with log.open('w') as stream:
