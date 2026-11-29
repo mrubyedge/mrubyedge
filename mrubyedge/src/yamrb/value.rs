@@ -451,7 +451,12 @@ impl RObject {
         RObject {
             tt: RType::Float,
             value: RValue::Float(f),
-            object_id: f.to_bits().into(),
+            object_id: (if f.is_nan() {
+                UNSET_OBJECT_ID
+            } else {
+                f.to_bits()
+            })
+            .into(),
             singleton_class: RefCell::new(None),
             ivar: RefCell::new(IvarMap::new()),
         }

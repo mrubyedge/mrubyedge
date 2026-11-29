@@ -113,8 +113,10 @@ fn float_infinite_test() {
 
     let args = vec![];
     let result = mrb_funcall(&mut vm, None, "test_infinite", &args).unwrap();
-    let infinite: bool = result.as_ref().try_into().unwrap();
-    assert!(infinite);
+    assert_eq!(
+        result.as_eq_value(),
+        mrubyedge::yamrb::value::ValueEquality::Integer(1)
+    );
 }
 
 #[test]
