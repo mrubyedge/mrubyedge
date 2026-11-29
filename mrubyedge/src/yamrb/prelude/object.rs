@@ -158,6 +158,15 @@ pub(crate) fn initialize_object(vm: &mut VM) {
     mrb_define_cmethod(vm, object_class.clone(), "=~", Box::new(no_match));
     mrb_define_cmethod(vm, object_class.clone(), "!~", Box::new(not_match));
 
+    mrb_define_cmethod(vm, object_class.clone(), "freeze", Box::new(freeze));
+    mrb_define_cmethod(vm, object_class.clone(), "frozen?", Box::new(frozen));
+    let revision = RObject::string(env!("MRUBY_REVISION").into()).to_refcount_assigned();
+    revision.freeze();
+    object_class
+        .consts
+        .borrow_mut()
+        .insert("MRUBY_REVISION".into(), revision.clone());
+    vm.consts.insert("MRUBY_REVISION".into(), revision);
     // define global consts:
     vm.consts.insert(
         "RUBY_VERSION".to_string(),
@@ -972,4 +981,17 @@ fn not_match(vm: &mut VM, args: &[Value]) -> ResultValue {
     Ok(RObject::boolean_rc(
         mrb_funcall(vm, Some(recv), "=~", args)?.is_falsy(),
     ))
+}
+
+fn freeze(vm: &mut VM, _: &[Value]) -> ResultValue {
+    let obj = vm.getself()?;
+    obj.freeze();
+    if let Some(sc) = obj.get_singleton_class() {
+        RObject::class(sc, vm).freeze();
+    }
+    Ok(obj)
+}
+
+fn frozen(vm: &mut VM, _: &[Value]) -> ResultValue {
+    Ok(RObject::boolean_rc(vm.getself()?.is_frozen()))
 }

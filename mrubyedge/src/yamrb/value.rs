@@ -111,6 +111,7 @@ type IvarSlot = Option<(Rc<str>, u64, Rc<RObject>)>;
 /// (the attr accessors compute each key's hash once).
 #[derive(Debug, Clone)]
 pub struct IvarMap {
+    frozen: bool,
     slots: Vec<IvarSlot>,
     len: usize,
 }
@@ -118,6 +119,7 @@ pub struct IvarMap {
 impl IvarMap {
     pub fn new() -> Self {
         Self {
+            frozen: false,
             slots: Vec::new(),
             len: 0,
         }
@@ -250,6 +252,27 @@ thread_local! {
 }
 
 impl RObject {
+    pub fn check_frozen(&self) -> Result<(), Error> {
+        if self.is_frozen() {
+            Err(Error::TaggedError(
+                "FrozenError".into(),
+                "can't modify frozen object".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn is_frozen(&self) -> bool {
+        self.is_immediate()
+            || matches!(self.tt, RType::Float | RType::Symbol)
+            || self.ivar.borrow().frozen
+    }
+
+    pub fn freeze(&self) {
+        self.ivar.borrow_mut().frozen = true;
+    }
+
     pub fn nil() -> Self {
         RObject {
             tt: RType::Nil,
