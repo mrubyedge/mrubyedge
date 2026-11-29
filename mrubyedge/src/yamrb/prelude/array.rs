@@ -33,12 +33,6 @@ pub(crate) fn initialize_array(vm: &mut VM) {
     mrb_define_cmethod(
         vm,
         array_class.clone(),
-        "at",
-        Box::new(mrb_array_get_index_self),
-    );
-    mrb_define_cmethod(
-        vm,
-        array_class.clone(),
         "[]=",
         Box::new(mrb_array_set_index_self),
     );
@@ -241,6 +235,17 @@ pub(crate) fn initialize_array(vm: &mut VM) {
             Ok(RObject::array(out).to_refcount_assigned())
         }),
     );
+    mrb_define_cmethod(
+        vm,
+        array_class.clone(),
+        "at",
+        Box::new(|vm, args| {
+            let args = vm.native_args(args);
+            super::module::arity(args.len(), 1, 1)?;
+            index_number(&args[0])?;
+            mrb_array_get_index(vm.getself()?, args)
+        }),
+    );
 }
 
 pub fn mrb_array_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -311,35 +316,24 @@ pub fn mrb_array_push(this: Rc<RObject>, args: &[Rc<RObject>]) -> Result<Rc<RObj
 
 fn mrb_array_get_index_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
-    mrb_array_get_index(this, args)
+    mrb_array_get_index(this, vm.native_args(args))
 }
 
 pub fn mrb_array_get_index(this: Rc<RObject>, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let array = match &this.value {
-        RValue::Array(a) => a.clone(),
-        _ => {
-            return Err(Error::RuntimeError(
-                "Array#[] must be called on an Array".to_string(),
-            ));
+    let RValue::Array(array) = &this.value else {
+        return Err(Error::TypeMismatch);
+    };
+    let items = array.borrow();
+    let (start, count) = array_slice(args, items.len())?;
+    let start = usize::try_from(start).unwrap_or(usize::MAX);
+    if let Some(count) = count {
+        if start > items.len() || count < 0 {
+            return Ok(RObject::nil_rc());
         }
-    };
-    let index: i64 = args
-        .first()
-        .ok_or_else(|| {
-            Error::ArgumentError("wrong number of arguments (given 0, expected 1)".to_string())
-        })?
-        .as_ref()
-        .try_into()?;
-    let elems = array.borrow();
-    let len = elems.len() as i64;
-    let idx = if index < 0 { index + len } else { index };
-    // Out-of-range reads return nil (as in CRuby) instead of panicking on
-    // the Vec index.
-    let value = match elems.get(idx as usize) {
-        Some(v) => v.clone(),
-        None => RObject::nil_rc(),
-    };
-    Ok(value)
+        let end = start.saturating_add(count as usize).min(items.len());
+        return Ok(RObject::array(items[start..end].to_vec()).to_refcount_assigned());
+    }
+    Ok(items.get(start).cloned().unwrap_or_else(RObject::nil_rc))
 }
 
 fn mrb_array_set_index_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -939,5 +933,31 @@ fn index_number(value: &Rc<RObject>) -> Result<i64, Error> {
         RValue::Float(n) if n >= i64::MIN as f64 && n < -(i64::MIN as f64) => Ok(n as i64),
         RValue::Float(_) => Err(Error::RangeError("float out of range".into())),
         _ => Err(Error::TypeMismatch),
+    }
+}
+
+fn array_slice(args: &[Rc<RObject>], len: usize) -> Result<(i64, Option<i64>), Error> {
+    let len = len as i64;
+    let normalize = |index| if index < 0 { len + index } else { index };
+    match args {
+        [range] if matches!(range.value, RValue::Range(..)) => {
+            let RValue::Range(beg, end, excl) = &range.value else {
+                unreachable!()
+            };
+            let beg = if beg.is_nil() {
+                0
+            } else {
+                normalize(index_number(beg)?)
+            };
+            let end = if end.is_nil() {
+                len
+            } else {
+                normalize(index_number(end)?).saturating_add(i64::from(!excl))
+            };
+            Ok((beg, Some(end.saturating_sub(beg).max(0))))
+        }
+        [index] => Ok((normalize(index_number(index)?), None)),
+        [start, count] => Ok((normalize(index_number(start)?), Some(index_number(count)?))),
+        _ => Err(Error::ArgumentError("wrong number of arguments".into())),
     }
 }
