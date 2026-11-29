@@ -2,11 +2,16 @@ use std::rc::Rc;
 
 use crate::{
     Error,
-    yamrb::{helpers::{mrb_call_block_under, mrb_define_cmethod, mrb_funcall}, value::*, vm::{VM, TargetContext}},
+    yamrb::{
+        helpers::{mrb_call_block_under, mrb_define_cmethod, mrb_funcall},
+        value::*,
+        vm::{TargetContext, VM},
+    },
 };
 
 type Value = Rc<RObject>;
 type ResultValue = Result<Value, Error>;
+type ModuleMethod = fn(&mut VM, &[Value]) -> ResultValue;
 
 pub(crate) fn arity(given: usize, min: usize, max: usize) -> Result<(), Error> {
     if (min..=max).contains(&given) {
@@ -34,11 +39,27 @@ pub(crate) fn initialize_module(vm: &mut VM) {
             Box::new(|_, _| Ok(RObject::nil_rc())),
         );
     }
-    mrb_define_cmethod(vm, module_class.clone(), "===", Box::new(case_equal));
-    mrb_define_cmethod(vm, module_class.clone(), "to_s", Box::new(inspect));
-    mrb_define_cmethod(vm, module_class.clone(), "inspect", Box::new(inspect));
-    mrb_define_cmethod(vm, module_class.clone(), "name", Box::new(name));
-    mrb_define_cmethod(vm, module_class.clone(), "module_function", Box::new(module_function));
+    let methods: &[(&str, ModuleMethod)] = &[
+        ("===", case_equal),
+        ("to_s", inspect),
+        ("inspect", inspect),
+        ("name", name),
+        ("module_function", module_function),
+        ("define_method", define_method),
+        ("remove_method", remove_method),
+        ("undef_method", undef_method),
+        ("alias_method", alias_method),
+        ("include?", includes),
+        ("remove_const", remove_const),
+        ("const_set", const_set),
+        ("const_missing", const_missing),
+        ("const_get", const_get),
+        ("method_defined?", method_defined),
+        ("ancestors", ancestors),
+    ];
+    for &(name, method) in methods {
+        mrb_define_cmethod(vm, module_class.clone(), name, Box::new(method));
+    }
     for (name, visibility) in [
         ("public", Visibility::Public),
         ("protected", Visibility::Protected),
@@ -51,32 +72,26 @@ pub(crate) fn initialize_module(vm: &mut VM) {
             Box::new(move |vm, args| set_visibility(vm, args, visibility)),
         );
     }
-    mrb_define_cmethod(vm, module_class.clone(), "define_method", Box::new(define_method));
-    mrb_define_cmethod(vm, module_class.clone(), "module_eval", Box::new(module_eval));
-    mrb_define_cmethod(vm, module_class.clone(), "class_eval", Box::new(module_eval));
-    mrb_define_cmethod(vm, module_class.clone(), "remove_method", Box::new(remove_method));
-    mrb_define_cmethod(vm, module_class.clone(), "undef_method", Box::new(undef_method));
-    mrb_define_cmethod(vm, module_class.clone(), "alias_method", Box::new(alias_method));
-    mrb_define_cmethod(vm, module_class.clone(), "include?", Box::new(includes));
-    mrb_define_cmethod(vm, module_class.clone(), "prepend", Box::new(prepend));
-    mrb_define_cmethod(vm, module_class.clone(), "remove_const", Box::new(remove_const));
-    mrb_define_cmethod(vm, module_class.clone(), "const_set", Box::new(const_set));
-    mrb_define_cmethod(vm, module_class.clone(), "const_missing", Box::new(const_missing));
-    mrb_define_cmethod(vm, module_class.clone(), "const_get", Box::new(const_get));
-    mrb_define_cmethod(vm, module_class.clone(), "const_defined?", Box::new(const_defined));
-    mrb_define_cmethod(vm, module_class.clone(), "method_defined?", Box::new(method_defined));
     mrb_define_cmethod(
         vm,
         module_class.clone(),
-        "include",
-        Box::new(include),
+        "module_eval",
+        Box::new(module_eval),
     );
     mrb_define_cmethod(
         vm,
-        module_class,
-        "ancestors",
-        Box::new(ancestors),
+        module_class.clone(),
+        "class_eval",
+        Box::new(module_eval),
     );
+    mrb_define_cmethod(vm, module_class.clone(), "prepend", Box::new(prepend));
+    mrb_define_cmethod(
+        vm,
+        module_class.clone(),
+        "const_defined?",
+        Box::new(const_defined),
+    );
+    mrb_define_cmethod(vm, module_class.clone(), "include", Box::new(include));
 }
 
 /// Public helper.
