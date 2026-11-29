@@ -327,7 +327,9 @@ pub fn mrb_funcall_with_block(
         if let Some(block) = &block {
             native_args.push(block.clone());
         }
+        kwarg_op_enter(vm);
         let res = vm.invoke_native(&func, &native_args, block);
+        kwarg_op_return(vm);
         if let Err(error) = &res {
             vm.prepare_exception(error, Some(name));
         }

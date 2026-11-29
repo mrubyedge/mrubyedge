@@ -1916,7 +1916,7 @@ pub(crate) fn op_enter(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     if arg_info.n1 == 1 && !matches!(block.value, RValue::Nil) {
         return Err(Error::ArgumentError("no block accepted".to_string()));
     }
-    let args = (1..=argc)
+    let mut args = (1..=argc)
         .map(|i| vm.get_current_regs_cloned(i))
         .collect::<Result<Vec<_>, _>>()?;
     let required = arg_info.m1 as usize;
@@ -1933,11 +1933,43 @@ pub(crate) fn op_enter(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         .current_callinfo
         .as_ref()
         .or_else(|| vm.suspended_callinfos.last());
-    if method_frame.is_some_and(|ci| ci.method_owner.is_some())
-        && (argc < required + post || (rest == 0 && argc > required + optional + post))
+    let strict = method_frame.is_some_and(|ci| ci.method_owner.is_some())
+        || vm.frames.last().is_some_and(|frame| frame.is_lambda);
+    let keywords = vm.kargs.borrow_mut().take();
+    if keyword_slot == 0
+        && let Some(hash) = &keywords
+        && let RValue::Hash(entries) = &hash.value
+        && !entries.borrow().is_empty()
     {
-        return Err(Error::ArgumentError("wrong number of arguments".into()));
+        args.push(hash.clone());
     }
+    if !strict
+        && args.len() == 1
+        && positional_slots > 1
+        && let RValue::Array(items) = &args[0].value
+    {
+        let expanded = items.borrow().clone();
+        args = expanded;
+    }
+    let min = required + post;
+    let max = min + optional;
+    if strict && (args.len() < min || (rest == 0 && args.len() > max)) {
+        let expected = if rest != 0 {
+            format!("{min}+")
+        } else if min == max {
+            min.to_string()
+        } else {
+            format!("{min}..{max}")
+        };
+        return Err(Error::ArgumentError(format!(
+            "wrong number of arguments (given {}, expected {expected})",
+            args.len()
+        )));
+    }
+    if rest == 0 {
+        args.truncate(max);
+    }
+    let argc = args.len();
 
     for i in 0..required {
         vm.current_regs()[i + 1].replace(args.get(i).cloned().unwrap_or_else(|| nil.clone()));
@@ -1971,16 +2003,20 @@ pub(crate) fn op_enter(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     vm.current_regs()[block_pos].replace(block);
     vm.pc.set(vm.pc.get() + optional_count);
 
-    kwarg_op_enter(vm);
     if keyword_slot > 0 {
-        let mut map = RHashMap::default();
-        for (k, v) in vm.get_kwargs().unwrap_or_default().iter() {
-            let k = RObject::symbol(RSym::new(k.clone())).to_refcount_assigned();
-            map.insert(k.as_hash_key()?, (k, v.clone()));
+        // KARG deletes each named parameter from the very Hash visible as
+        // **rest. Never delete from the caller's splatted or forwarded hash.
+        let mut entries = OrderedHash::default();
+        if let Some(hash) = keywords
+            && let RValue::Hash(source) = &hash.value
+        {
+            entries = source.borrow().clone();
         }
-        vm.current_regs()[kwrest_pos].replace(RObject::hash(map).to_refcount_assigned());
+        let dictionary = RObject::ordered_hash(entries).to_refcount_assigned();
+        vm.current_regs()[kwrest_pos] = Some(dictionary.clone());
+        vm.kargs.replace(Some(dictionary));
+        kwarg_op_enter(vm);
     }
-
     Ok(())
 }
 

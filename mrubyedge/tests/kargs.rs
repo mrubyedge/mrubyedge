@@ -10,6 +10,28 @@ use mrubyedge::yamrb::value::RObject;
 use mrubyedge::yamrb::vm::VM;
 
 #[test]
+fn keyword_rest_preserves_ruby_keys_and_leaves_the_source_hash_intact() {
+    let code = r#"
+      def split_key(a:, **rest)
+        [a, rest]
+      end
+      def take_hash(value)
+        value
+      end
+      h = {"a" => 1, :a => 2, 3 => 4}
+      raise "required keyword" unless split_key(**h) == [2, {"a" => 1, 3 => 4}]
+      raise "positional hash" unless take_hash(**h).keys == ["a", :a, 3]
+      raise "native merge" unless {}.merge(**h).keys == ["a", :a, 3]
+      raise "default hash" unless Hash.new(a: 1).default == {a: 1}
+      true
+    "#;
+    let binary = mrbc_compile("mixed_keys", code);
+    let mut rite = mrubyedge::rite::load(&binary).unwrap();
+    let mut vm = VM::open(&mut rite);
+    assert!(vm.run().unwrap().is_truthy());
+}
+
+#[test]
 fn basic_keyword_args_test() {
     let code = "
     def greet(name, greeting: 'Hello')
