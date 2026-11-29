@@ -525,11 +525,19 @@ fn mrb_object_method_missing(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<ROb
         .first()
         .ok_or_else(|| Error::Internal("[BUG] method_missing without any args".to_string()))?;
     let method_name: String = method_name_obj.as_ref().try_into()?;
-    Err(Error::NoMethodError(format!(
-        "undefined method `{}` for {}",
+    let err = Error::NoMethodError(format!(
+        "undefined method '{}' for {}",
         method_name,
         vm.getself()?.get_class(vm).full_name()
-    )))
+    ));
+    vm.prepare_exception(&err, Some("method_missing"));
+    if let Some(e) = &vm.pending_exception {
+        e.name.replace(Some(args[0].clone()));
+        e.args.replace(Some(
+            RObject::array(args[1..].to_vec()).to_refcount_assigned(),
+        ));
+    }
+    Err(err)
 }
 
 pub fn mrb_is_a(vm: &mut VM, obj: Rc<RObject>, class: impl AsModule) -> bool {

@@ -58,6 +58,18 @@ pub(crate) fn initialize_exception(vm: &mut VM) {
     );
     mrb_define_cmethod(
         vm,
+        vm.get_class_by_name("NoMethodError"),
+        "args",
+        Box::new(|vm, _| {
+            Ok(get(vm)?
+                .args
+                .borrow()
+                .clone()
+                .unwrap_or_else(RObject::nil_rc))
+        }),
+    );
+    mrb_define_cmethod(
+        vm,
         exp_class.clone(),
         "backtrace",
         Box::new(mrb_exception_backtrace),
