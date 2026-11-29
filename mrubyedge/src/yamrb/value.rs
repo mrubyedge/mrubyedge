@@ -421,10 +421,11 @@ impl RObject {
     }
 
     pub fn symbol(sym: RSym) -> Self {
+        let id = crate::yamrb::vm::fnv_hash(&sym.name).wrapping_shl(8) | 0x0e;
         RObject {
             tt: RType::Symbol,
             value: RValue::Symbol(sym),
-            object_id: 2.into(), // TODO: calc the same id for the same symbol
+            object_id: id.into(),
             singleton_class: RefCell::new(None),
             ivar: RefCell::new(IvarMap::new()),
         }

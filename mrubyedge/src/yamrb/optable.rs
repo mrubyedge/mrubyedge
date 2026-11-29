@@ -405,9 +405,12 @@ pub(crate) fn consume_expr(
         APOST => {
             op_apost(vm, operand)?;
         }
-        // INTERN => {
-        //     // op_intern(vm, &operand)?;
-        // }
+        INTERN => {
+            let a = operand.as_b()? as usize;
+            let value = vm.get_current_regs_cloned(a)?;
+            let name: String = value.as_ref().try_into()?;
+            vm.current_regs()[a] = Some(RObject::symbol(RSym::new(name)).to_refcount_assigned());
+        }
         SYMBOL => {
             op_symbol(vm, operand)?;
         }
