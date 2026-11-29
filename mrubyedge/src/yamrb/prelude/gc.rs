@@ -237,7 +237,12 @@ fn visit_object(value: &RObject, mut visit: impl FnMut(&Rc<RObject>)) -> Option<
     match &value.value {
         RValue::Array(items) => items.try_borrow_mut().ok()?.iter().for_each(visit),
         RValue::Hash(hash) => {
-            for (key, element) in hash.try_borrow_mut().ok()?.values() {
+            let hash = hash.try_borrow_mut().ok()?;
+            hash.default
+                .iter()
+                .chain(&hash.default_proc)
+                .for_each(&mut visit);
+            for (key, element) in hash.values() {
                 visit(key);
                 visit(element);
             }
@@ -371,7 +376,10 @@ fn trace_cycles(values: &[Rc<RObject>]) -> Option<()> {
         value.ivar.replace(IvarMap::default());
         match &value.value {
             RValue::Array(items) => items.borrow_mut().clear(),
-            RValue::Hash(hash) => hash.borrow_mut().clear(),
+            RValue::Hash(hash) => {
+                // Hash#clear preserves defaults, but reclamation must release them.
+                *hash.borrow_mut() = OrderedHash::default();
+            }
             _ => {}
         }
     }
@@ -424,6 +432,20 @@ mod tests {
         assert!(Rc::ptr_eq(&value, &second.upgrade().unwrap()));
         let answer = mrb_funcall(&mut vm, Some(value), "call", &[]).unwrap();
         assert!(Rc::ptr_eq(&answer, &first));
+    }
+
+    #[test]
+    fn collects_a_cycle_through_a_hash_default() {
+        let vm = VM::empty();
+        let _active = ActiveHeap::enter(&vm.heap);
+        let hash = RObject::ordered_hash(OrderedHash::default()).to_refcount_assigned();
+        hash.hash_borrow_mut().unwrap().default = Some(hash.clone());
+        let weak = Rc::downgrade(&hash);
+        vm.heap.collect(true);
+        assert!(Rc::ptr_eq(&hash, &weak.upgrade().unwrap()));
+        drop(hash);
+        vm.heap.collect(true);
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]
