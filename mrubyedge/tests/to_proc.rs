@@ -87,3 +87,27 @@ fn symbol_to_proc_select() {
     assert!(result_array[0].is_nil());
     assert!(result_array[1].is_nil());
 }
+
+#[test]
+fn stored_symbol_procs_keep_their_own_target_and_forward_blocks() {
+    let binary = mrbc_compile(
+        "stored_symbol_procs",
+        r#"
+      upper = :upcase.to_proc
+      lower = :downcase.to_proc
+      map = :map.to_proc
+      [upper.call('hi'), lower.call('HI'), map.call([2, 3]) { |n| n * 2 }]
+    "#,
+    );
+    let mut rite = mrubyedge::rite::load(&binary).unwrap();
+    let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
+    use mrubyedge::yamrb::value::ValueEquality::{Array, Integer, String};
+    assert_eq!(
+        vm.run().unwrap().as_eq_value(),
+        Array(vec![
+            String(b"HI".to_vec()),
+            String(b"hi".to_vec()),
+            Array(vec![Integer(4), Integer(6)])
+        ])
+    );
+}
