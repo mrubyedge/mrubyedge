@@ -41,18 +41,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
     mrb_define_cmethod(
         vm,
         string_class.clone(),
-        "getbyte",
-        Box::new(mrb_string_getbyte),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "setbyte",
-        Box::new(mrb_string_setbyte),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
         "index",
         Box::new(mrb_string_index),
     );
@@ -218,6 +206,8 @@ pub(crate) fn initialize_string(vm: &mut VM) {
     }
     mrb_define_cmethod(vm, string_class.clone(), "[]=", Box::new(assign));
     mrb_define_cmethod(vm, string_class.clone(), "bytesplice", Box::new(bytesplice));
+    mrb_define_cmethod(vm, string_class.clone(), "getbyte", Box::new(getbyte));
+    mrb_define_cmethod(vm, string_class.clone(), "setbyte", Box::new(setbyte));
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
@@ -393,44 +383,6 @@ fn mrb_string_chomp_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObjec
     } else {
         Ok(RObject::nil_rc())
     }
-}
-
-fn mrb_string_getbyte(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: Vec<u8> = vm.getself()?.as_ref().try_into()?;
-    let index: i64 = args[0].as_ref().try_into()?;
-    let len = this.len() as i64;
-    let idx = if index < 0 { len + index } else { index };
-
-    if idx < 0 || idx >= len {
-        return Ok(RObject::nil_rc());
-    }
-    Ok(RObject::integer_rc(this[idx as usize] as i64))
-}
-
-fn mrb_string_setbyte(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let mut bytes: Vec<u8> = this.as_ref().try_into()?;
-    let index: i64 = args[0].as_ref().try_into()?;
-    let value: i64 = args[1].as_ref().try_into()?;
-
-    let len = bytes.len() as i64;
-    let idx = if index < 0 { len + index } else { index };
-
-    if idx < 0 || idx >= len {
-        return Err(Error::ArgumentError(format!(
-            "index {} out of string",
-            index
-        )));
-    }
-
-    if !(0..=255).contains(&value) {
-        return Err(Error::ArgumentError(format!("{} out of char range", value)));
-    }
-
-    bytes[idx as usize] = value as u8;
-    *this.string_borrow_mut()? = bytes;
-
-    Ok(RObject::integer_rc(value))
 }
 
 fn mrb_string_index(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -957,4 +909,24 @@ fn bytesplice(vm: &mut VM, args: &[Value]) -> ResultValue {
     this.string_borrow_mut()?
         .splice(span, bytes[src].iter().copied());
     Ok(this)
+}
+
+fn getbyte(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    let s = borrowed_bytes(&this)?;
+    Ok(normal(as_integer(arg(args)?)?, s.len())
+        .and_then(|p| s.get(p))
+        .map_or_else(RObject::nil_rc, |b| RObject::integer_rc(i64::from(*b))))
+}
+
+fn setbyte(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 2, 2)?;
+    let this = vm.getself()?;
+    let v = as_integer(&args[1])?;
+    let mut bytes = this.string_borrow_mut()?;
+    let pos = normal(as_integer(&args[0])?, bytes.len())
+        .and_then(|p| bytes.get_mut(p))
+        .ok_or_else(index_error)?;
+    *pos = v as u8;
+    Ok(RObject::integer_rc(v))
 }
