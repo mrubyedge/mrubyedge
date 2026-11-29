@@ -101,6 +101,7 @@ pub(crate) struct ExecutionFrame {
 }
 
 pub struct VM {
+    pub(crate) collection_recursion: Vec<(usize, usize, &'static str)>,
     pub(crate) numeric_operator_cache: [[(u64, bool); 9]; 2],
     pub(crate) copying_object: Option<Rc<RObject>>,
     pub(crate) default_visibility: Rc<Cell<Visibility>>,
@@ -478,6 +479,7 @@ impl VM {
             default_visibility: Rc::default(),
             copying_object: None,
             numeric_operator_cache: [[(u64::MAX, false); 9]; 2],
+            collection_recursion: Vec::new(),
             target_class,
             exception,
             const_version,
