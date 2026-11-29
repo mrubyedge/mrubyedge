@@ -1,5 +1,7 @@
 # Upstream mruby compatibility tests
 
+[改修前の失敗・実装方針・検証結果（日本語）](COMPATIBILITY.ja.md)
+
 `upstream/t/` contains all 48 Ruby files from
 [mruby/mruby test/t at 891d1d9](https://github.com/mruby/mruby/tree/891d1d9dc90f1578eedd1003d645250d94eb07e9/test/t).
 They are copied byte-for-byte, including upstream comments and conditional
