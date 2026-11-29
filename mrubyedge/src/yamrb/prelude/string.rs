@@ -149,6 +149,14 @@ pub(crate) fn initialize_string(vm: &mut VM) {
             );
         }
     }
+    for name in ["sub", "gsub", "sub!", "gsub!"] {
+        mrb_define_cmethod(
+            vm,
+            string_class.clone(),
+            name,
+            Box::new(move |vm, args| substitute(vm, args, name)),
+        );
+    }
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
@@ -999,5 +1007,91 @@ fn transform(vm: &mut VM, args: &[Value], name: &str, bang: bool) -> ResultValue
         Ok(this)
     } else {
         Ok(string(mapped, utf8))
+    }
+}
+
+fn expand_replacement(out: &mut Vec<u8>, rep: &[u8], subject: &[u8], span: Range<usize>) {
+    let mut it = rep.iter().copied();
+    while let Some(b) = it.next() {
+        if b != b'\\' {
+            out.push(b);
+            continue;
+        }
+        match it.next() {
+            Some(b'\\') | None => out.push(b'\\'),
+            Some(b'&' | b'0') => out.extend_from_slice(&subject[span.clone()]),
+            Some(b'1'..=b'9') => (),
+            Some(b'`') => out.extend_from_slice(&subject[..span.start]),
+            Some(b'\'') => out.extend_from_slice(&subject[span.end..]),
+            Some(ch) => out.extend_from_slice(&[b'\\', ch]),
+        }
+    }
+}
+
+fn substitute(vm: &mut VM, args: &[Value], method: &str) -> ResultValue {
+    let args = vm.native_args(args);
+    arity(args.len(), 1, 2)?;
+    let pattern = data(&args[0])?;
+    let replacement = args.get(1).map(|v| data(v)).transpose()?;
+    let block = vm.native_block.clone();
+    if replacement.is_none() && block.is_none() {
+        return Err(Error::ArgumentError("no replacement or block given".into()));
+    }
+    let this = vm.getself()?;
+    let bang = method.ends_with('!');
+    if bang {
+        this.check_frozen()?;
+    }
+    let utf8 = this.string_is_utf8()?;
+    let bytes = data(&this)?;
+    let mut out = Vec::new();
+    let mut copied = 0;
+    let mut matched = false;
+    for cursor in boundaries(&bytes, utf8) {
+        if cursor < copied || !bytes[cursor..].starts_with(&pattern) {
+            continue;
+        }
+        let end = cursor + pattern.len();
+        matched = true;
+        out.extend_from_slice(&bytes[copied..cursor]);
+        if let Some(repl) = &replacement {
+            expand_replacement(&mut out, repl, &bytes, cursor..end);
+        } else if let Some(block) = &block {
+            let value = match mrb_call_block(
+                vm,
+                block.clone(),
+                None,
+                &[string(pattern.clone(), utf8)],
+                0,
+            ) {
+                Ok(v) => v,
+                Err(Error::Break(v)) => {
+                    vm.exception.take();
+                    vm.break_landing.take();
+                    return Ok(v);
+                }
+                Err(error) => return Err(error),
+            };
+            let value = if matches!(value.value, RValue::String(..)) {
+                value
+            } else {
+                crate::yamrb::helpers::mrb_funcall(vm, Some(value), "to_s", &[])?
+            };
+            out.extend(data(&value)?);
+        }
+        copied = end;
+        if !method.starts_with('g') {
+            break;
+        }
+    }
+    out.extend_from_slice(&bytes[copied..]);
+    if bang {
+        if !matched {
+            return Ok(RObject::nil_rc());
+        }
+        *this.string_borrow_mut()? = out;
+        Ok(this)
+    } else {
+        Ok(string(out, utf8))
     }
 }
