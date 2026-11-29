@@ -36,7 +36,7 @@ pub fn prelude(vm: &mut VM) {
     class::initialize_class(vm);
     object::initialize_kernel(vm);
     exception::initialize_exception(vm);
-    vm.define_standard_class("Numeric");
+    numeric::initialize_numeric(vm);
     integer::initialize_integer(vm);
     nilclass::initialize_nilclass(vm);
     trueclass::initialize_trueclass(vm);

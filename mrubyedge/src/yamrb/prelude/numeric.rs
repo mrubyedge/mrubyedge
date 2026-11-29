@@ -238,3 +238,77 @@ pub(crate) fn define_operators(vm: &mut VM, klass: &Rc<RClass>) {
         }),
     );
 }
+
+fn step(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    let Some((block, args)) = args.split_last() else {
+        return Err(Error::ArgumentError("expected block".into()));
+    };
+    if !matches!(block.value, RValue::Proc(_)) || args.len() > 2 {
+        return Err(Error::ArgumentError("invalid arguments for step".into()));
+    }
+    let end = args.first().filter(|v| !v.is_nil());
+    let one = RObject::integer_rc(1);
+    let step = args.get(1).unwrap_or(&one);
+    if let (RValue::Integer(start), RValue::Integer(step)) = (&this.value, &step.value) {
+        if *step == 0 {
+            return Err(Error::ArgumentError("step can't be 0".into()));
+        }
+        let mut current = *start;
+        loop {
+            let value = RObject::integer_rc(current);
+            if let Some(limit) = end {
+                let ordering = compare(&value.value, &limit.value)
+                    .ok_or_else(|| Error::ArgumentError("comparison failed".into()))?;
+                if (*step > 0 && ordering.is_gt()) || (*step < 0 && ordering.is_lt()) {
+                    break;
+                }
+            }
+            if let Some(v) = mrb_call_block_breakable(vm, block.clone(), None, &[value])? {
+                return Ok(v);
+            }
+            let Some(next) = current.checked_add(*step) else {
+                break;
+            };
+            current = next;
+        }
+    } else {
+        let first = as_float(&this)?;
+        let delta = as_float(step)?;
+        if delta == 0.0 {
+            return Err(Error::ArgumentError("step can't be 0".into()));
+        }
+        let limit = end.map(|v| as_float(v)).transpose()?;
+        let mut current = first;
+        let mut k = 0_u64;
+        loop {
+            if limit.is_some_and(|limit| {
+                if delta > 0.0 {
+                    current > limit
+                } else {
+                    current < limit
+                }
+            }) {
+                break;
+            }
+            if let Some(v) =
+                mrb_call_block_breakable(vm, block.clone(), None, &[float_value(current)])?
+            {
+                return Ok(v);
+            }
+            if delta.is_infinite() || Some(current) == limit {
+                break;
+            }
+            k += 1;
+            current = first + (k as f64) * delta;
+        }
+    }
+    Ok(this)
+}
+
+pub(crate) fn initialize_numeric(vm: &mut VM) {
+    let comparable = vm.define_module("Comparable", None);
+    let numeric = vm.define_standard_class("Numeric");
+    super::module::mrb_include_module(&numeric, comparable).unwrap();
+    mrb_define_cmethod(vm, numeric, "step", Box::new(step));
+}
