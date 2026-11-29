@@ -1790,18 +1790,35 @@ pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let block = vm.get_current_regs_cloned(block_index)?;
     let has_block = !matches!(block.value, RValue::Nil);
 
-    let klass = match &recv.value {
-        RValue::Instance(ins) => ins.class.clone(),
-        _ => recv.initialize_or_get_singleton_class(vm),
+    let klass = recv.singleton_or_this_class(vm);
+    let (next_owner, method) = match resolve_next_method(&klass, &sym_id, &owner_module) {
+        Some(next) => next,
+        None => {
+            let missing = resolve_method(&klass, "method_missing");
+            let default = resolve_method(&vm.object_class, "method_missing");
+            let overridden = missing.filter(|(_, proc)| {
+                proc.is_rb_func
+                    || default
+                        .as_ref()
+                        .is_none_or(|(_, builtin)| proc.func != builtin.func)
+            });
+            let Some(handler) = overridden else {
+                return Err(Error::NoMethodError(format!(
+                    "no superclass method '{sym_id}' for {}",
+                    recv.get_class(vm).full_name()
+                )));
+            };
+            args.insert(
+                0,
+                RObject::symbol(callinfo.method_id.clone()).to_refcount_assigned(),
+            );
+            handler
+        }
     };
-    let (next_owner, method) =
-        resolve_next_method(&klass, &sym_id, &owner_module).ok_or_else(|| {
-            Error::NoMethodError(format!("{} for {}", sym_id.clone(), klass.full_name()))
-        })?;
     if !method.is_rb_func {
-        let func = vm.get_fn(method.func.unwrap()).ok_or_else(|| {
-            Error::internal(format!("functon registerd but no entry found: {}", &sym_id))
-        })?;
+        let func = vm
+            .get_fn(method.func.unwrap())
+            .ok_or_else(|| Error::internal(format!("missing native method entry for {sym_id}")))?;
         if has_block {
             args.push(block.clone());
         }
