@@ -5,8 +5,14 @@ use std::{
 
 use crate::{
     Error,
-    yamrb::{helpers::mrb_define_cmethod, value::*, vm::VM},
+    yamrb::{
+        helpers::{mrb_define_class_cmethod, mrb_define_cmethod, mrb_funcall},
+        value::*,
+        vm::VM,
+    },
 };
+
+use super::module::arity;
 
 pub(crate) fn initialize_exception(vm: &mut VM) {
     let exp_class = vm.define_standard_class("Exception");
@@ -68,13 +74,46 @@ pub(crate) fn initialize_exception(vm: &mut VM) {
                 .unwrap_or_else(RObject::nil_rc))
         }),
     );
+    mrb_define_class_cmethod(
+        vm,
+        exp_class.clone(),
+        "exception",
+        Box::new(|vm, args| {
+            let recv = vm.getself()?;
+            mrb_funcall(vm, Some(recv), "new", args)
+        }),
+    );
+    mrb_define_cmethod(
+        vm,
+        exp_class.clone(),
+        "exception",
+        Box::new(exception_with_message),
+    );
     mrb_define_cmethod(
         vm,
         exp_class.clone(),
         "backtrace",
         Box::new(mrb_exception_backtrace),
     );
-    mrb_define_cmethod(vm, exp_class, "message", Box::new(mrb_exception_message));
+    mrb_define_cmethod(
+        vm,
+        exp_class.clone(),
+        "inspect",
+        Box::new(|vm, _| {
+            let e = get(vm)?;
+            let class = e.class.full_name();
+            let message = e.message.borrow();
+            let text = if e.has_message.get() && !message.is_empty() {
+                format!("#<{class}: {message}>")
+            } else {
+                class
+            };
+            Ok(RObject::string(text).to_refcount_assigned())
+        }),
+    );
+    for name in ["message", "to_s"] {
+        mrb_define_cmethod(vm, exp_class.clone(), name, Box::new(mrb_exception_message));
+    }
 }
 
 pub fn mrb_exception_message(vm: &mut VM, _: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -134,4 +173,14 @@ fn initialize(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     e.name.replace(args.get(1).cloned());
     e.args.replace(args.get(2).cloned());
     vm.getself()
+}
+
+fn exception_with_message(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    arity(args.len(), 0, 1)?;
+    let self_obj = vm.getself()?;
+    if args.first().is_none_or(|x| Rc::ptr_eq(&self_obj, x)) {
+        return Ok(self_obj);
+    }
+    let c = RObject::class(self_obj.get_class(vm), vm);
+    mrb_funcall(vm, Some(c), "new", args)
 }
