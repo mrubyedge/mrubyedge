@@ -26,17 +26,7 @@ type StringMethod = fn(&mut VM, &[Value]) -> ResultValue;
 pub(crate) fn initialize_string(vm: &mut VM) {
     let string_class = vm.define_standard_class("String");
 
-    mrb_define_cmethod(vm, string_class.clone(), "+", Box::new(mrb_string_add));
-    mrb_define_cmethod(vm, string_class.clone(), "*", Box::new(mrb_string_mul));
-    mrb_define_cmethod(vm, string_class.clone(), "<<", Box::new(mrb_string_append));
     mrb_define_cmethod(vm, string_class.clone(), "[]", Box::new(mrb_string_slice));
-    mrb_define_cmethod(vm, string_class.clone(), "b", Box::new(mrb_string_b));
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "clear",
-        Box::new(mrb_string_clear),
-    );
     mrb_define_cmethod(
         vm,
         string_class.clone(),
@@ -48,12 +38,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         string_class.clone(),
         "chomp!",
         Box::new(mrb_string_chomp_self),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "empty?",
-        Box::new(mrb_string_empty),
     );
     mrb_define_cmethod(
         vm,
@@ -246,6 +230,12 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         "to_s",
         Box::new(super::object::mrb_self),
     );
+    mrb_define_cmethod(vm, string_class.clone(), "b", Box::new(binary));
+    mrb_define_cmethod(vm, string_class.clone(), "+", Box::new(add));
+    mrb_define_cmethod(vm, string_class.clone(), "*", Box::new(multiply));
+    mrb_define_cmethod(vm, string_class.clone(), "<<", Box::new(append));
+    mrb_define_cmethod(vm, string_class.clone(), "clear", Box::new(clear));
+    mrb_define_cmethod(vm, string_class.clone(), "empty?", Box::new(empty));
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
@@ -383,12 +373,6 @@ fn mrb_string_size(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Er
     Ok(RObject::integer_rc(value.len() as i64))
 }
 
-fn mrb_string_add(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    let other: String = args[0].as_ref().try_into()?;
-    Ok(Rc::new(RObject::string(this + &other)))
-}
-
 fn mrb_string_mul(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: String = vm.getself()?.as_ref().try_into()?;
     let times: i64 = args[0].as_ref().try_into()?;
@@ -480,16 +464,6 @@ fn mrb_string_slice_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
 }
 
 // Returns self with UTF-8 flag set to false (binary encoding).
-fn mrb_string_b(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-
-    if let RValue::String(value, _) = &this.value {
-        Ok(RObject::string_from_vec(value.borrow().to_owned()).to_refcount_assigned())
-    } else {
-        Err(Error::TypeMismatch)
-    }
-}
-
 fn mrb_string_clear(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
     this.string_borrow_mut()?.clear();
@@ -900,4 +874,59 @@ pub(crate) fn inspect_bytes(bytes: &[u8], utf8: bool) -> String {
     }
     result.push('"');
     result
+}
+
+fn binary(vm: &mut VM, _: &[Value]) -> ResultValue {
+    Ok(string(data(&*vm.getself()?)?, false))
+}
+
+fn add(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    let mut bytes = data(&this)?;
+    bytes.extend(data(arg(args)?)?);
+    Ok(string(bytes, this.string_is_utf8()?))
+}
+
+fn multiply(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    let bytes = data(&this)?;
+    let n = as_integer(arg(args)?)?;
+    if n < 0 {
+        return Err(Error::ArgumentError("negative argument".into()));
+    }
+    let size = bytes
+        .len()
+        .checked_mul(n as usize)
+        .filter(|&len| len <= isize::MAX as usize)
+        .ok_or_else(|| Error::RangeError("string size too large".into()))?;
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(size)
+        .map_err(|_| Error::RangeError("string size too large".into()))?;
+    if size != 0 {
+        result.extend_from_slice(&bytes);
+        while result.len() < size {
+            let n = (size - result.len()).min(result.len());
+            result.extend_from_within(..n);
+        }
+    }
+    Ok(string(result, this.string_is_utf8()?))
+}
+
+fn append(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let source = data(arg(args)?)?;
+    let this = vm.getself()?;
+    this.string_borrow_mut()?.extend(source);
+    Ok(this)
+}
+
+fn clear(vm: &mut VM, _: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    this.string_borrow_mut()?.clear();
+    Ok(this)
+}
+
+fn empty(vm: &mut VM, _: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    Ok(RObject::boolean_rc(borrowed_bytes(&this)?.is_empty()))
 }
