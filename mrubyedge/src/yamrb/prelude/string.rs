@@ -1,3 +1,9 @@
+use super::module::arity;
+use super::numeric::arg;
+use super::numeric::as_integer;
+use crate::yamrb::helpers::mrb_call_block;
+use crate::yamrb::helpers::mrb_call_block_breakable;
+use std::ops::Range;
 use std::rc::Rc;
 
 use crate::{
@@ -13,6 +19,10 @@ use crate::{
 use super::array::mrb_array_push;
 
 // Initializes String class and its methods.
+type Value = Rc<RObject>;
+type ResultValue = Result<Value, Error>;
+type StringMethod = fn(&mut VM, &[Value]) -> ResultValue;
+
 pub(crate) fn initialize_string(vm: &mut VM) {
     let string_class = vm.define_standard_class("String");
 
@@ -215,6 +225,13 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         Box::new(mrb_string_inspect),
     );
     mrb_define_cmethod(vm, string_class.clone(), "to_s", Box::new(object::mrb_self));
+    super::module::mrb_include_module(&string_class, vm.get_module_by_name("Comparable")).unwrap();
+    mrb_define_cmethod(
+        vm,
+        vm.object_class.clone(),
+        "__ENCODING__",
+        Box::new(|_, _| Ok(text("UTF-8"))),
+    );
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -759,4 +776,52 @@ fn test_mrb_string_size() {
     let ret = helpers::mrb_funcall(&mut vm, Some(data), "length", &[]).expect("size failed");
     let ret: i64 = ret.as_ref().try_into().expect("size is not integer");
     assert_eq!(ret, 12);
+}
+
+fn text(s: &str) -> Value {
+    RObject::string(s.to_owned()).to_refcount_assigned()
+}
+
+fn string(data: Vec<u8>, utf8: bool) -> Value {
+    RObject::string_from_bytes(data, utf8).to_refcount_assigned()
+}
+
+fn data(s: &RObject) -> Result<Vec<u8>, Error> {
+    s.try_into()
+}
+
+fn borrowed_bytes(value: &RObject) -> Result<std::cell::Ref<'_, Vec<u8>>, Error> {
+    match &value.value {
+        RValue::String(bytes, _) => Ok(bytes.borrow()),
+        _ => Err(Error::TypeMismatch),
+    }
+}
+
+fn width(s: &[u8], utf8: bool) -> usize {
+    if !utf8 {
+        return 1;
+    }
+    let len = match s[0] {
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => return 1,
+    };
+    if s.get(..len)
+        .is_some_and(|seq| std::str::from_utf8(seq).is_ok())
+    {
+        len
+    } else {
+        1
+    }
+}
+
+fn boundaries(s: &[u8], utf8: bool) -> Vec<usize> {
+    let mut cursor = 0;
+    let mut result = vec![0];
+    while cursor < s.len() {
+        cursor += width(&s[cursor..], utf8);
+        result.push(cursor);
+    }
+    result
 }
