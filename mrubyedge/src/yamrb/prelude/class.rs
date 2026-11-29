@@ -16,22 +16,19 @@ type Value = Rc<RObject>;
 type ResultValue = Result<Value, Error>;
 
 pub(crate) fn initialize_class(vm: &mut VM) {
-    let module_class = vm.get_class_by_name("Module");
-
-    let class_class = vm.define_standard_class_with_superclass("Class", module_class);
+    let module = vm.get_class_by_name("Module");
+    let class = vm.define_standard_class_with_superclass("Class", module.clone());
+    RObject::class(vm.object_class.clone(), vm).initialize_or_get_singleton_class_for_class(vm);
+    mrb_define_cmethod(vm, class.clone(), "new", Box::new(mrb_class_new));
     mrb_define_cmethod(
         vm,
-        class_class.clone(),
+        class.clone(),
         "inherited",
         Box::new(|_, _| Ok(RObject::nil_rc())),
     );
-
-    // Create singleton class for Object class
-    RObject::class(vm.object_class.clone(), vm).initialize_or_get_singleton_class_for_class(vm);
-
     mrb_define_cmethod(
         vm,
-        class_class.clone(),
+        class,
         "superclass",
         Box::new(|vm, _| {
             let obj = vm.getself()?;
@@ -43,32 +40,19 @@ pub(crate) fn initialize_class(vm: &mut VM) {
                 .map_or_else(RObject::nil_rc, |parent| RObject::class(parent, vm)))
         }),
     );
-    mrb_define_cmethod(vm, class_class.clone(), "new", Box::new(mrb_class_new));
-    mrb_define_cmethod(
-        vm,
-        class_class.clone(),
-        "attr_reader",
-        Box::new(mrb_class_attr_reader),
-    );
-    mrb_define_cmethod(
-        vm,
-        class_class.clone(),
-        "attr_writer",
-        Box::new(mrb_class_attr_writer),
-    );
-    mrb_define_cmethod(
-        vm,
-        class_class.clone(),
-        "attr_accessor",
-        Box::new(mrb_class_attr_acceccor),
-    );
-    mrb_define_cmethod(
-        vm,
-        class_class.clone(),
-        "attr",
-        Box::new(mrb_class_attr_acceccor),
-    );
-    mrb_define_cmethod(vm, class_class, "ancestors", Box::new(mrb_class_ancestors));
+    for (name, reader, writer) in [
+        ("attr_reader", true, false),
+        ("attr_writer", false, true),
+        ("attr_accessor", true, true),
+        ("attr", true, false),
+    ] {
+        mrb_define_cmethod(
+            vm,
+            module.clone(),
+            name,
+            Box::new(move |vm, args| attr(vm, args, reader, writer)),
+        );
+    }
 }
 
 fn mrb_class_new(vm: &mut VM, args: &[Value]) -> ResultValue {
@@ -213,28 +197,6 @@ fn mrb_class_attr_writer(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
         }
     }
     Ok(RObject::nil_rc())
-}
-
-fn mrb_class_attr_acceccor(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    mrb_class_attr_reader(vm, args)?;
-    mrb_class_attr_writer(vm, args)
-}
-
-fn mrb_class_ancestors(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let self_module = vm.getself()?;
-    let target_class = match &self_module.value {
-        RValue::Class(class) => class.clone(),
-        _ => {
-            return Err(Error::RuntimeError(
-                "Module#ancestors must be called on class or module".to_string(),
-            ));
-        }
-    };
-    let ancestors: Vec<Rc<RObject>> = build_lookup_chain(&target_class)
-        .iter()
-        .map(|m| RObject::class_or_module(m.clone(), vm))
-        .collect();
-    Ok(RObject::array(ancestors).to_refcount_assigned())
 }
 
 #[test]

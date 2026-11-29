@@ -216,8 +216,7 @@ fn polymorphic_site_keeps_values_separate() {
 
 #[test]
 fn wrong_shape_sends_fall_through_to_closure() {
-    // The closures ignore extra arguments, and so must the inline path:
-    // wrong-arity sends take the closure, keeping one behavior.
+    // Both cached and cold sends enforce the reader's zero-argument arity.
     let code = r#"
     class Probe
       attr_accessor :v
@@ -227,10 +226,18 @@ fn wrong_shape_sends_fall_through_to_closure() {
     def test_main
       p = Probe.new
       p.v = 7
-      p.v(1)
+      failures = 0
+      3.times do
+        begin
+          p.v(1)
+        rescue ArgumentError
+          failures += 1
+        end
+      end
+      failures
     end
     "#;
-    assert_eq!(run_i32(code, "ai_wrong_shape"), 7);
+    assert_eq!(run_i32(code, "ai_wrong_shape"), 3);
 }
 
 #[test]
