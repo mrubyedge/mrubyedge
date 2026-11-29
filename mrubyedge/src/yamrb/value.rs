@@ -353,6 +353,24 @@ thread_local! {
     static FLYWEIGHTS: RefCell<Flyweights> = RefCell::new(Flyweights::fresh());
 }
 
+impl Drop for RObject {
+    fn drop(&mut self) {
+        // Dropping Vec<Rc<RObject>> recursively would overflow the native
+        // stack when the last owner of a deeply nested array goes away.
+        let RValue::Array(items) = &mut self.value else {
+            return;
+        };
+        let mut pending = std::mem::take(items.get_mut());
+        while let Some(child) = pending.pop() {
+            if Rc::strong_count(&child) == 1
+                && let RValue::Array(nested) = &child.value
+            {
+                pending.append(&mut nested.borrow_mut());
+            }
+        }
+    }
+}
+
 impl RObject {
     pub(crate) fn dup_object(&self) -> Rc<Self> {
         let copy = self.clone();

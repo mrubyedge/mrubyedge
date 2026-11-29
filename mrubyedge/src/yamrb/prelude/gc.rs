@@ -377,3 +377,80 @@ fn trace_cycles(values: &[Rc<RObject>]) -> Option<()> {
     }
     Some(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::yamrb::helpers::mrb_funcall;
+
+    fn sibling_procs(vm: &mut VM) -> Vec<Rc<RObject>> {
+        let source = r#"
+          def make_pair
+            a = b = nil
+            a = -> { b }
+            b = -> { a }
+            [a, b]
+          end
+        "#;
+        let binary = unsafe {
+            mruby_compiler2_sys::MRubyCompiler2Context::new()
+                .compile(source)
+                .unwrap()
+        };
+        vm.eval_rite(&mut crate::rite::load(&binary).unwrap())
+            .unwrap();
+        let pair = mrb_funcall(vm, None, "make_pair", &[]).unwrap();
+        pair.as_ref().try_into().unwrap()
+    }
+
+    #[test]
+    fn collects_mutually_captured_procs() {
+        let mut vm = VM::empty();
+        let pair = sibling_procs(&mut vm);
+        let children = pair.iter().map(Rc::downgrade).collect::<Vec<_>>();
+        drop(pair);
+        vm.heap.collect(true);
+        assert!(children.iter().all(|child| child.upgrade().is_none()));
+    }
+
+    #[test]
+    fn live_proc_keeps_a_shared_environment_and_its_sibling() {
+        let mut vm = VM::empty();
+        let mut pair = sibling_procs(&mut vm);
+        let second = Rc::downgrade(&pair.pop().unwrap());
+        let first = pair.pop().unwrap();
+        vm.heap.collect(true);
+        let value = mrb_funcall(&mut vm, Some(first.clone()), "call", &[]).unwrap();
+        assert!(Rc::ptr_eq(&value, &second.upgrade().unwrap()));
+        let answer = mrb_funcall(&mut vm, Some(value), "call", &[]).unwrap();
+        assert!(Rc::ptr_eq(&answer, &first));
+    }
+
+    #[test]
+    fn defers_collection_when_a_host_borrows_a_container_during_reentry() {
+        let mut vm = VM::empty();
+        let _active = ActiveHeap::enter(&vm.heap);
+        let array = RObject::array(vec![]).to_refcount_assigned();
+        let cycle = RObject::array(vec![]).to_refcount_assigned();
+        let weak = Rc::downgrade(&cycle);
+        let RValue::Array(items) = &cycle.value else {
+            unreachable!()
+        };
+        items.borrow_mut().push(cycle.clone());
+        drop(cycle);
+
+        let gc = vm.consts["GC"].clone();
+        let RValue::Array(items) = &array.value else {
+            unreachable!()
+        };
+        {
+            let mut held = items.borrow_mut();
+            mrb_funcall(&mut vm, Some(gc.clone()), "start", &[]).unwrap();
+            assert!(weak.upgrade().is_some());
+            held.push(RObject::integer_rc(7));
+        }
+        mrb_funcall(&mut vm, Some(gc), "start", &[]).unwrap();
+        assert!(weak.upgrade().is_none());
+        assert!(matches!(items.borrow()[0].value, RValue::Integer(7)));
+    }
+}
