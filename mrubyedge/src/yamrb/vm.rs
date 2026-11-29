@@ -1096,11 +1096,11 @@ fn interpret_insn(mut insns: &[u8]) -> Vec<Op> {
     let mut pos: usize = 0;
     let mut ops = Vec::new();
     while !insns.is_empty() {
-        let op = insns[0];
-        let opcode: insn::OpCode = op.try_into().unwrap();
-        let fetched = insn::FETCH_TABLE[op as usize](&mut insns).unwrap();
-        ops.push(Op::new(opcode, fetched, pos, 1 + fetched.len()));
-        pos += 1 + fetched.len();
+        let remaining = insns.len();
+        let (opcode, fetched) = insn::decode(&mut insns).expect("invalid instruction");
+        let len = remaining - insns.len();
+        ops.push(Op::new(opcode, fetched, pos, len));
+        pos += len;
     }
     ops
 }

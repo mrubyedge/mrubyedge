@@ -5,11 +5,11 @@ use crate::Error;
 #[derive(Copy, Clone, Debug)]
 pub enum Fetched {
     Z,
-    B(u8),
-    BB(u8, u8),
-    BBB(u8, u8, u8),
-    BS(u8, u16),
-    BSS(u8, u16, u16),
+    B(u16),
+    BB(u16, u16),
+    BBB(u16, u16, u16),
+    BS(u16, u16),
+    BSS(u16, u16, u16),
     S(u16),
     W(u32), // u24 in real layout
 }
@@ -24,35 +24,35 @@ impl Fetched {
         }
     }
 
-    pub fn as_b(self) -> FetchResult<u8> {
+    pub fn as_b(self) -> FetchResult<u16> {
         match self {
             Fetched::B(a) => Ok(a),
             _ => Err(Error::internal("invaid operand")),
         }
     }
 
-    pub fn as_bb(self) -> FetchResult<(u8, u8)> {
+    pub fn as_bb(self) -> FetchResult<(u16, u16)> {
         match self {
             Fetched::BB(a, b) => Ok((a, b)),
             _ => Err(Error::internal("invaid operand")),
         }
     }
 
-    pub fn as_bbb(self) -> FetchResult<(u8, u8, u8)> {
+    pub fn as_bbb(self) -> FetchResult<(u16, u16, u16)> {
         match self {
             Fetched::BBB(a, b, c) => Ok((a, b, c)),
             _ => Err(Error::internal("invalid operand")),
         }
     }
 
-    pub fn as_bs(self) -> FetchResult<(u8, u16)> {
+    pub fn as_bs(self) -> FetchResult<(u16, u16)> {
         match self {
             Fetched::BS(a, b) => Ok((a, b)),
             _ => Err(Error::internal("invalid operand")),
         }
     }
 
-    pub fn as_bss(self) -> FetchResult<(u8, u16, u16)> {
+    pub fn as_bss(self) -> FetchResult<(u16, u16, u16)> {
         match self {
             Fetched::BSS(a, b, c) => Ok((a, b, c)),
             _ => Err(Error::internal("invalid operand")),
@@ -483,106 +483,90 @@ impl Debug for OpCode {
     }
 }
 
-fn fetch_z(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    if bin.is_empty() {
-        return Err(Error::internal("byte code too short"));
-    }
-    *bin = &bin[1..];
-    Ok(Fetched::Z)
-}
-fn fetch_b(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    if bin.len() < 2 {
-        return Err(Error::internal("byte code too short"));
-    }
-    let a = bin[1];
-    let operand = Fetched::B(a);
-
-    *bin = &bin[2..];
-    Ok(operand)
-}
-fn fetch_bb(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    if bin.len() < 3 {
-        return Err(Error::internal("byte code too short"));
-    }
-    let a = bin[1];
-    let b = bin[2];
-    let operand = Fetched::BB(a, b);
-
-    *bin = &bin[3..];
-    Ok(operand)
-}
-fn fetch_bbb(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    if bin.len() < 4 {
-        return Err(Error::internal("byte code too short"));
-    }
-    let a = bin[1];
-    let b = bin[2];
-    let c = bin[3];
-    let operand = Fetched::BBB(a, b, c);
-
-    *bin = &bin[4..];
-    Ok(operand)
-}
-fn fetch_bs(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    if bin.len() < 4 {
-        return Err(Error::internal("byte code too short"));
-    }
-    let a = bin[1];
-    let s = ((bin[2] as u16) << 8) | bin[3] as u16;
-    let operand = Fetched::BS(a, s);
-
-    *bin = &bin[4..];
-    Ok(operand)
-}
-fn fetch_bss(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    if bin.len() < 6 {
-        return Err(Error::internal("byte code too short"));
-    }
-    let a = bin[1];
-    let s1 = ((bin[2] as u16) << 8) | bin[3] as u16;
-    let s2 = ((bin[4] as u16) << 8) | bin[5] as u16;
-    let operand = Fetched::BSS(a, s1, s2);
-
-    *bin = &bin[6..];
-    Ok(operand)
-}
-fn fetch_s(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    if bin.len() < 3 {
-        return Err(Error::internal("byte code too short"));
-    }
-    let s = ((bin[1] as u16) << 8) | bin[2] as u16;
-    let operand = Fetched::S(s);
-
-    *bin = &bin[3..];
-    Ok(operand)
-}
-fn fetch_w(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    if bin.len() < 4 {
-        return Err(Error::internal("byte code too short"));
-    }
-    let w = ((bin[1] as u32) << 16) | ((bin[2] as u32) << 8) | bin[3] as u32;
-    let operand = Fetched::W(w);
-
-    *bin = &bin[4..];
-    Ok(operand)
+#[derive(Clone, Copy)]
+#[allow(clippy::upper_case_acronyms)] // Operand names match mruby/opcode.h.
+enum Format {
+    Z,
+    B,
+    BB,
+    BBB,
+    BS,
+    BSS,
+    S,
+    W,
 }
 
-const Z: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_z;
-const B: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_b;
-const BB: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_bb;
-const BBB: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_bbb;
-const BS: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_bs;
-const BSS: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_bss;
-const S: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_s;
-const W: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_w;
+fn byte(bin: &mut &[u8]) -> Result<u16, Error> {
+    let (v, tail) = bin
+        .split_first()
+        .ok_or_else(|| Error::internal("byte code too short"))?;
+    *bin = tail;
+    Ok(u16::from(*v))
+}
+
+fn operand(bin: &mut &[u8], wide: bool) -> Result<u16, Error> {
+    let high = byte(bin)?;
+    if wide {
+        Ok((high << 8) | byte(bin)?)
+    } else {
+        Ok(high)
+    }
+}
+
+impl Format {
+    fn fetch(self, bin: &mut &[u8], prefix: Option<OpCode>) -> Result<Fetched, Error> {
+        let first = matches!(prefix, Some(OpCode::EXT1 | OpCode::EXT3));
+        let second = matches!(prefix, Some(OpCode::EXT2 | OpCode::EXT3));
+        Ok(match self {
+            Self::Z => Fetched::Z,
+            Self::B => Fetched::B(operand(
+                bin,
+                first && !matches!(prefix, Some(OpCode::EXT3)),
+            )?),
+            Self::BB => Fetched::BB(operand(bin, first)?, operand(bin, second)?),
+            Self::BBB => Fetched::BBB(operand(bin, first)?, operand(bin, second)?, byte(bin)?),
+            Self::BS => Fetched::BS(operand(bin, first)?, operand(bin, true)?),
+            Self::BSS => Fetched::BSS(
+                operand(bin, first)?,
+                operand(bin, true)?,
+                operand(bin, true)?,
+            ),
+            Self::S => Fetched::S(operand(bin, true)?),
+            Self::W => Fetched::W((u32::from(byte(bin)?) << 16) | u32::from(operand(bin, true)?)),
+        })
+    }
+}
+
+pub(crate) fn decode(bin: &mut &[u8]) -> Result<(OpCode, Fetched), Error> {
+    let raw = byte(bin)? as u8;
+    let op = OpCode::try_from(raw)?;
+    let (raw, prefix) = match op {
+        OpCode::EXT1 | OpCode::EXT2 | OpCode::EXT3 => (byte(bin)? as u8, Some(op)),
+        _ => (raw, None),
+    };
+    Ok((
+        OpCode::try_from(raw)?,
+        FORMATS[raw as usize].fetch(bin, prefix)?,
+    ))
+}
 
 type FetchFn = fn(&mut &[u8]) -> Result<Fetched, Error>;
 
+macro_rules! formats {
+    ($($format:ident),* $(,)?) => {
+        const FORMATS: [Format; OpCode::NumberOfOpcode as usize] = [$(Format::$format),*];
+        pub const FETCH_TABLE: [FetchFn; OpCode::NumberOfOpcode as usize] = [$(|bin| {
+            byte(bin)?;
+            Format::$format.fetch(bin, None)
+        }),*];
+    };
+}
+
 #[rustfmt::skip]
-pub const FETCH_TABLE: [FetchFn; OpCode::NumberOfOpcode as usize] = [
+formats! {
     Z, BB, BB, BB, BB, B, B, B, B, B, B, B, B, B, BS, BSS, BB, B, B, B, B, BB, BB, BB, BB, BB,
     BB, BB, BB, BB, BB, BB, BB, BBB, BBB, B, BB, B, S, BS, BS, BS, S, B, BB, B, B, BBB, BB, BBB,
     BBB, BB, BBB, Z, BB, BB, BS, W, BB, Z, BB, B, B, Z, Z, Z, Z, B, BS, B, BB, B, BB, BBB, BBB,
     B, B, B, B, B, B, B, BB, BBB, B, BB, B, BBB, BBB, BBB, B, BB, BB, B, BB, BB, B, BB, BB, BB,
     B, B, B, BB, BB, BB, BB, BBB, BBB, BB, B, B, B, BBB, B, Z, Z, Z, Z,
-];
+}
