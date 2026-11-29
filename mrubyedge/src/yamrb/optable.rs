@@ -716,6 +716,7 @@ pub(crate) fn op_setiv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let this = vm.getself()?;
     let val = vm.get_current_regs_cloned(a as usize)?;
     let key = vm.current_irep.syms[b as usize].name.clone();
+    this.check_frozen()?;
     this.set_ivar(key.as_str(), val.clone());
     Ok(())
 }
