@@ -45,13 +45,13 @@ fn runtime_error_backtrace() {
 
 #[test]
 fn hash_index_read_error_backtrace() {
-    let lines = trace("h = {}\nkey = []\nh[key]");
+    let lines = trace("h = {}\nkey = Object.new; def key.hash; nil; end\nh[key]");
     assert_eq!(lines[0], "trace.rb:3:in []");
 }
 
 #[test]
 fn hash_index_write_error_backtrace() {
-    let lines = trace("h = {}\nkey = []\nh[key] = 1");
+    let lines = trace("h = {}\nkey = Object.new; def key.hash; nil; end\nh[key] = 1");
     assert_eq!(lines[0], "trace.rb:3:in []=");
 }
 
@@ -127,7 +127,7 @@ fn ruby_backtrace_and_explicit_reraise() {
             .collect()
     };
     assert_eq!(strings(original), strings(reraised));
-    assert_eq!(strings(original)[0], "rescue.rb:3:in raise");
+    assert_eq!(strings(original)[0], "rescue.rb:3:in fail");
 }
 
 #[test]

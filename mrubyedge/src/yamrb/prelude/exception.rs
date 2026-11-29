@@ -121,21 +121,30 @@ pub fn mrb_exception_message(vm: &mut VM, _: &[Rc<RObject>]) -> Result<Rc<RObjec
     Ok(RObject::string(e.message.borrow().clone()).to_refcount_assigned())
 }
 
-pub fn mrb_exception_backtrace(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let receiver = vm.getself()?;
-    match &receiver.value {
-        RValue::Exception(exception) => Ok(RObject::array(
-            exception
-                .backtrace
-                .iter()
-                .map(|line| RObject::string(line.clone()).to_refcount_assigned())
-                .collect(),
-        )
-        .to_refcount_assigned()),
-        _ => Err(Error::RuntimeError(
-            "Exception#backtrace must be called on an Exception".to_string(),
-        )),
-    }
+pub fn mrb_exception_backtrace(vm: &mut VM, _: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let e = get(vm)?;
+    let stored = e.raised_trace.borrow();
+    let trace = stored.as_ref().unwrap_or(&e.backtrace);
+    // Kernel#raise clears the native frame's method id in mruby. Anonymous
+    // bytecode scopes carry no method name in the Ruby-facing backtrace.
+    let skip_native = usize::from(
+        trace
+            .first()
+            .is_some_and(|line| line.ends_with(":in raise")),
+    );
+    let trace = &trace[skip_native..];
+    let lines = trace
+        .iter()
+        .map(|line| {
+            let name = line
+                .strip_suffix(":in <block>")
+                .or_else(|| line.strip_suffix(":in <lambda>"))
+                .or_else(|| line.strip_suffix(":in <exec>"))
+                .unwrap_or(line);
+            RObject::string(name.to_owned()).to_refcount_assigned()
+        })
+        .collect();
+    Ok(RObject::array(lines).to_refcount_assigned())
 }
 
 fn get(vm: &mut VM) -> Result<Rc<RException>, Error> {
