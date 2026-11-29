@@ -4,7 +4,7 @@ use crate::{
     Error,
     yamrb::{
         helpers::{
-            mrb_call_block_breakable, mrb_define_cmethod, mrb_define_cmethod_fast, mrb_funcall,
+            mrb_call_block_breakable, mrb_define_cmethod, mrb_define_cmethod_fast, mrb_funcall, mrb_funcall_with_block,
         },
         value::*,
         vm::VM,
@@ -35,18 +35,12 @@ pub(crate) fn initialize_object(vm: &mut VM) {
 
     let revision = RObject::string(env!("MRUBY_REVISION").into()).to_refcount_assigned();
     revision.freeze();
-    object_class
-        .consts
-        .borrow_mut()
-        .insert("MRUBY_REVISION".into(), revision.clone());
+    object_class.consts.borrow_mut().insert("MRUBY_REVISION".into(), revision.clone());
     vm.consts.insert("MRUBY_REVISION".into(), revision);
     let platform = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
     let platform = RObject::string(platform).to_refcount_assigned();
     platform.freeze();
-    object_class
-        .consts
-        .borrow_mut()
-        .insert("MRUBY_PLATFORM".into(), platform.clone());
+    object_class.consts.borrow_mut().insert("MRUBY_PLATFORM".into(), platform.clone());
     vm.consts.insert("MRUBY_PLATFORM".into(), platform);
 
     // define global consts:
@@ -71,10 +65,9 @@ pub(crate) fn initialize_object(vm: &mut VM) {
 
 pub(crate) fn initialize_kernel(vm: &mut VM) {
     let object_class = vm.define_module("Kernel", None);
-    vm.object_class
-        .mixed_in_modules
-        .borrow_mut()
-        .push(object_class.clone());
+    mrb_define_cmethod(vm, object_class.clone(), "send", Box::new(object_send));
+    mrb_define_cmethod(vm, object_class.clone(), "__send__", Box::new(object_send));
+    vm.object_class.mixed_in_modules.borrow_mut().push(object_class.clone());
     #[cfg(feature = "wasi")]
     {
         mrb_define_cmethod(vm, object_class.clone(), "puts", Box::new(mrb_kernel_puts));
@@ -390,12 +383,16 @@ pub fn mrb_object_compare(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObjec
     Ok(RObject::integer_rc(result))
 }
 
-pub fn mrb_object_object_id(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    // Abstract method; do nothing
-    let x = vm.getself()?.object_id.get();
-    // ref: https://stackoverflow.com/questions/74491204/how-do-i-represent-an-i64-in-the-u64-domain
-    let to_i64 = ((x as i64) ^ (1 << 63)) & (1 << 63) | (x & (u64::MAX >> 1)) as i64;
-    Ok(RObject::integer_rc(to_i64))
+pub fn mrb_object_object_id(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let keywords = usize::from(vm.get_kwargs().is_some_and(|kw| !kw.is_empty()));
+    super::module::arity(args.len() + keywords, 0, 0)?;
+    let obj = vm.getself()?;
+    let id = if let RValue::Integer(n) = obj.value {
+        n.wrapping_mul(2).wrapping_add(1)
+    } else {
+        obj.with_assigned_object_id().object_id.get() as i64
+    };
+    Ok(RObject::integer_rc(id))
 }
 
 pub fn mrb_object_to_s(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -538,19 +535,8 @@ fn mrb_object_respond_to(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
     Ok(RObject::boolean_rc(has_method))
 }
 
-fn mrb_object_public_send(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    if args.is_empty() {
-        return Err(Error::ArgumentError(
-            "wrong number of arguments (given 0, expected 1+)".to_string(),
-        ));
-    }
-
-    let method_name: String = args[0].as_ref().try_into()?;
-    let obj = vm.getself()?;
-    let method_args = &args[1..];
-
-    // For now, public_send behaves the same as send since we don't have visibility modifiers
-    mrb_funcall(vm, Some(obj), &method_name, method_args)
+fn mrb_object_public_send(vm: &mut VM, args: &[Value]) -> ResultValue {
+    forward_send(vm, args, true)
 }
 
 fn mrb_object_method_missing(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -1035,4 +1021,24 @@ fn freeze(vm: &mut VM, _: &[Value]) -> ResultValue {
 
 fn frozen(vm: &mut VM, _: &[Value]) -> ResultValue {
     Ok(RObject::boolean_rc(vm.getself()?.is_frozen()))
+}
+
+fn object_send(vm: &mut VM, args: &[Value]) -> ResultValue {
+    forward_send(vm, args, false)
+}
+
+fn forward_send(vm: &mut VM, args: &[Value], public: bool) -> ResultValue {
+    let block = vm.native_block.clone();
+    let args = vm.native_args(args);
+    super::module::arity(args.len(), 1, usize::MAX)?;
+    let name = args[0].intern()?.name;
+    let recv = vm.getself()?;
+    if public
+        && resolve_method(&recv.singleton_or_this_class(vm), &name)
+            .is_some_and(|(m, _)| !matches!(m.method_visibility(&name), Visibility::Public))
+    {
+        return Err(Error::NoMethodError(name));
+    }
+    vm.forward_keywords();
+    mrb_funcall_with_block(vm, Some(recv), &name, &args[1..], block)
 }

@@ -323,6 +323,23 @@ thread_local! {
 }
 
 impl RObject {
+    pub(crate) fn same_identity(&self, other: &Self) -> bool {
+        if std::ptr::eq(self, other) {
+            return true;
+        }
+        match (&self.value, &other.value) {
+            (RValue::Class(a), RValue::Class(b)) => Rc::ptr_eq(a, b),
+            (RValue::Module(a), RValue::Module(b)) => Rc::ptr_eq(a, b),
+            (RValue::Exception(a), RValue::Exception(b)) => Rc::ptr_eq(a, b),
+            (RValue::Float(a), RValue::Float(b)) => !a.is_nan() && a.to_bits() == b.to_bits(),
+            (RValue::Integer(a), RValue::Integer(b)) => a == b,
+            (RValue::Symbol(a), RValue::Symbol(b)) => a == b,
+            (RValue::Nil, RValue::Nil) => true,
+            (RValue::Bool(a), RValue::Bool(b)) => a == b,
+            _ => false,
+        }
+    }
+
     pub fn with_class(mut self, class: Rc<RClass>) -> Self {
         self.ivar.get_mut().class = Some(class);
         self
