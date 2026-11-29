@@ -187,6 +187,20 @@ pub struct IvarMap {
 }
 
 impl IvarMap {
+    pub(crate) fn remove(&mut self, key: &str) -> Option<Rc<RObject>> {
+        let index = self
+            .slots
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|(k, _, _)| k.as_ref() == key))?;
+        let (_, _, value) = self.slots[index].take()?;
+        let old = std::mem::take(&mut self.slots);
+        self.len = 0;
+        for (key, hash, v) in old.into_iter().flatten() {
+            self.insert_hashed(key, hash, v);
+        }
+        Some(value)
+    }
+
     pub fn new() -> Self {
         Self {
             frozen: false,

@@ -65,6 +65,11 @@ pub(crate) fn initialize_object(vm: &mut VM) {
 
 pub(crate) fn initialize_kernel(vm: &mut VM) {
     let object_class = vm.define_module("Kernel", None);
+    mrb_define_cmethod(vm, object_class.clone(), "remove_instance_variable", Box::new(remove_ivar));
+    mrb_define_cmethod(vm, object_class.clone(), "instance_variables", Box::new(ivars));
+    mrb_define_cmethod(vm, object_class.clone(), "instance_variable_defined?", Box::new(ivar_defined));
+    mrb_define_cmethod(vm, object_class.clone(), "instance_variable_set", Box::new(ivar_set));
+    mrb_define_cmethod(vm, object_class.clone(), "instance_variable_get", Box::new(ivar_get));
     mrb_define_cmethod(vm, object_class.clone(), "respond_to_missing?", Box::new(mrb_object_nil_p));
     mrb_define_cmethod(vm, object_class.clone(), "send", Box::new(object_send));
     mrb_define_cmethod(vm, object_class.clone(), "__send__", Box::new(object_send));
@@ -1067,4 +1072,67 @@ fn forward_send(vm: &mut VM, args: &[Value], public: bool) -> ResultValue {
     }
     vm.forward_keywords();
     mrb_funcall_with_block(vm, Some(recv), &name, &args[1..], block)
+}
+
+pub(crate) fn valid_ivar(name: &str) -> bool {
+    let Some(body) = name.strip_prefix('@') else {
+        return false;
+    };
+    let mut chars = body.chars();
+    chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+        && chars.all(|c| c == '_' || c.is_alphanumeric())
+}
+
+fn ivar_arg(args: &[Value], n: usize) -> Result<String, Error> {
+    super::module::arity(args.len(), n, n)?;
+    let name = args[0].intern()?.name;
+    if !valid_ivar(&name) {
+        return Err(Error::NameError(format!(
+            "invalid instance variable name {name}"
+        )));
+    }
+    Ok(name)
+}
+
+fn ivar_get(vm: &mut VM, args: &[Value]) -> ResultValue {
+    Ok(vm.getself()?.get_ivar(&ivar_arg(args, 1)?))
+}
+
+fn ivar_set(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let recv = vm.getself()?;
+    recv.check_frozen()?;
+    recv.set_ivar(ivar_arg(args, 2)?, args[1].clone());
+    Ok(args[1].clone())
+}
+
+fn ivar_defined(vm: &mut VM, args: &[Value]) -> ResultValue {
+    Ok(RObject::boolean_rc(
+        vm.getself()?
+            .ivar
+            .borrow()
+            .contains_key(&ivar_arg(args, 1)?),
+    ))
+}
+
+fn ivars(vm: &mut VM, _: &[Value]) -> ResultValue {
+    Ok(RObject::array(
+        vm.getself()?
+            .ivar
+            .borrow()
+            .keys()
+            .filter(|s| valid_ivar(s))
+            .map(|s| RObject::symbol(RSym::new(s.to_string())).to_refcount_assigned())
+            .collect(),
+    )
+    .to_refcount_assigned())
+}
+
+fn remove_ivar(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let recv = vm.getself()?;
+    let name = ivar_arg(args, 1)?;
+    recv.check_frozen()?;
+    recv.ivar
+        .borrow_mut()
+        .remove(&name)
+        .ok_or_else(|| Error::NameError(format!("instance variable {name} not defined")))
 }
