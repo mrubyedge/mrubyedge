@@ -5,7 +5,20 @@
 They are copied byte-for-byte, including upstream comments and conditional
 tests. The full source revision is `891d1d9dc90f1578eedd1003d645250d94eb07e9`.
 `upstream/LICENSE` is mruby's MIT license. `upstream/assert.rb` is retained as
-the reference assertion API; the runner uses `helpers.rb` instead.
+the reference assertion API. The runner uses `helpers.rb` for reporting.
+
+Every upstream file runs on the native Rust VM. Some cases check code
+generation as well as execution, so the driver compiles the test sources
+with the `mrbc` from the same revision. Debug information preserves the
+original filenames and line numbers. On the first run, the driver fetches
+mruby and its pinned compiler submodule and builds `mrbc` under
+`target/mruby-spec-compiler/`. This requires Git, a C toolchain, Python 3,
+Ruby and Rake. To use an existing build, set `MRUBYEDGE_SPEC_MRBC` to the
+absolute path of that revision's executable.
+
+The default native run at this revision completes all 48 files with 963
+passing assertion blocks and 13 skips. The fixture and build conditions
+that account for those skips are listed below.
 
 Run from the workspace root:
 
@@ -71,32 +84,45 @@ python3 -m unittest discover -s scripts -p 'test_mruby_spec_report.py'
 cargo test -p mrubyedge --test mruby_spec
 ```
 
-The upstream tests are explicitly ignored by default because this is a
-compatibility suite with known failures, not a passing regression baseline.
-A failing assertion, unhandled error, compiler failure, VM panic, premature
-VM return, or timeout produces a failed Rust test and a nonzero exit status.
+The dedicated compatibility job runs the ignored tests with the pinned
+compiler. A failing assertion, unhandled error, compiler failure, VM panic,
+premature VM return, or timeout produces a failed Rust test and a nonzero exit status.
 Each file runs in its own child process with a fresh VM and a 30-second limit.
 The runner appends an end-of-file marker in memory to detect premature returns;
 the vendored files are never rewritten.
 
 `helpers.rb` implements assertions, exception checks, floating-point comparison,
-reporting, skip, and stress handling. Native test-only helpers supply printing
-and glob matching. Missing core APIs are not monkey-patched. Nested assertion failures
-propagate through a failure counter; reporting is intentionally simpler than
-mruby's numbered assertion tree. Stress cases remain disabled by default.
+reporting, skip and stress handling. Nested assertion failures propagate to
+the containing tests. The default run includes the upstream stress cases.
+Set `MRUBYEDGE_SPEC_STRESS=0` for the shorter upstream mode.
 
-This imports the Ruby core suite, not mruby's C tests, mrbgem tests, or binary
-tests. Tests requiring mruby C-internal fixtures (for example `__env_*`, GC
-internals, and `mrb_vformat`) currently report errors. These are not equivalent
-to Ruby language compatibility failures and are not replaced with success stubs.
-An abort or top-level error prevents the remainder of that file from running,
-but does not prevent the other files from running.
+## Native test fixtures and skips
 
-After the block argument and return-unwinding fixes, the default-feature run
-has 9 files passing and 39 failing. Passing files:
-`bs_literal`, `iterations`, `lang`, `localjumperror`, `rangeerror`, `regexperror`, `runtimeerror`,
-`standarderror`, and `typeerror`. This is a file-level snapshot, not a count of
-individual assertions or a guarantee for other feature configurations.
+`fixtures.rs` implements the host probes used by the Ruby suite. The
+closure tests read the VM's actual captured environments, including a Rust
+closure with an owned capture. The unavailable-method probes install real
+methods and test lookup, aliasing, visibility and invocation. GC stress
+cases run against the VM's live object counts.
+
+Six assertions directly inspect the C implementation. Their reports include
+the reason for the skip.
+
+| File and probe | Why it is specific to C mruby |
+| --- | --- |
+| `array.rb` · `AryShared.copy_ptr_null?` | Inspects the shared-buffer pointer returned by `mrb_ary_make_shared_copy`. Rust arrays own their backing storage. |
+| `env.rb` · `__env_shutdown_svar` | Inspects the window between environment detachment and an `mrb_close` atexit callback under `MRB_GC_STRESS`. |
+| `env.rb` · `__env_set_bidx_eval_count` | Counts side effects while evaluating a C preprocessor macro argument. |
+| `gc.rb` · `__gc_add_region_undersized` | Supplies a misaligned raw heap region to the C allocator. |
+| `string.rb` · `Mrbtest.nofree_cstr?` | Examines ownership and NUL termination of a static C string buffer. |
+| `vformat.rb` · `TestVFormat` | Calls the C variadic `mrb_vformat` interface. |
+
+The upstream suite also gates cases on the build configuration. The default
+VM provides Float and SystemCallError, uses fixed-width integers, and builds
+without the optional mruby refinements feature. The report records each
+upstream skip separately.
+
+The file-by-file host-service audit covers the native harness and a Wasm
+embedder. [WASI requirements](WASI.md)
 
 To verify the imported test contents:
 
@@ -107,7 +133,8 @@ shasum -a 256 -c SHA256SUMS
 
 When updating upstream, replace the entire `upstream/t/` directory from an
 explicit commit, refresh the license and assertion reference, update
-`SHA256SUMS` and the revision above, and keep the file list in
+`SHA256SUMS`, the revision above and `REVISION` in
+`scripts/mruby_spec_compiler.py`, and keep the file list in
 `../mruby_spec.rs` in sync. Do not edit imported test bodies to make them pass.
 
 ## GitHub Actions
@@ -118,9 +145,9 @@ compatibility suite separately with the report command above.
 
 `mruby-spec.yml` runs separately on relevant pull requests, pushes to master,
 and manual dispatch. It uses the default Cargo features, writes Markdown to
-the workflow summary, and uploads the report and logs as an artifact. Both
-exit 0 (compatible) and exit 1 (compatibility failures) are accepted; build or
-reporting failures still fail the job. The reporting self-tests run here.
+the workflow summary, and uploads the report and logs as an artifact.
+Compatibility failures and build or reporting errors fail the job. The
+reporting self-tests run here.
 
 `mruby-spec-deploy.yml` runs after each push to master (including PR merges),
 or manually on master. It generates HTML using the same default features and

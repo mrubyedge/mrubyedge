@@ -1,7 +1,7 @@
 #[path = "mruby_spec/mod.rs"]
 mod mruby_spec;
 
-// These are compatibility probes, not a claim that all upstream specs pass.
+// The native compatibility job runs these with the compiler pinned to the suite.
 macro_rules! upstream_specs {
     ($($name:ident => $file:literal),* $(,)?) => { $(
         #[test]
