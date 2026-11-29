@@ -34,6 +34,72 @@ pub type RHashMap<K, V> = fnv::FnvHashMap<K, V>;
 pub type RHashSet<K> = fnv::FnvHashSet<K>;
 pub type RHash = fnv::FnvHashMap<ValueHasher, (Rc<RObject>, Rc<RObject>)>;
 
+pub type HashPair = (Rc<RObject>, Rc<RObject>);
+
+/// Ruby Hash iteration follows insertion order. Serial numbers let iterators
+/// resume after deletion without keeping a borrow across a Ruby callback.
+#[derive(Debug, Clone, Default)]
+pub struct OrderedHash {
+    index: RHashMap<ValueHasher, u64>,
+    rows: std::collections::BTreeMap<u64, (ValueHasher, HashPair)>,
+    next_id: u64,
+    pub(crate) version: u64,
+}
+
+impl FromIterator<(ValueHasher, HashPair)> for OrderedHash {
+    fn from_iter<I: IntoIterator<Item = (ValueHasher, HashPair)>>(iter: I) -> Self {
+        let mut result = Self::default();
+        for (key, pair) in iter {
+            result.insert(key, pair);
+        }
+        result
+    }
+}
+
+impl OrderedHash {
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+    pub fn contains_key(&self, key: &ValueHasher) -> bool {
+        self.index.contains_key(key)
+    }
+    pub fn get(&self, key: &ValueHasher) -> Option<&HashPair> {
+        self.rows.get(self.index.get(key)?).map(|(_, pair)| pair)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (&ValueHasher, &HashPair)> {
+        self.rows.values().map(|(key, pair)| (key, pair))
+    }
+    pub fn values(&self) -> impl Iterator<Item = &HashPair> {
+        self.iter().map(|(_, pair)| pair)
+    }
+    pub fn keys(&self) -> impl Iterator<Item = &ValueHasher> {
+        self.iter().map(|(key, _)| key)
+    }
+    pub fn insert(&mut self, key: ValueHasher, pair: HashPair) {
+        if let Some(id) = self.index.get(&key) {
+            self.rows.get_mut(id).unwrap().1.1 = pair.1;
+        } else {
+            self.index.insert(key.clone(), self.next_id);
+            self.rows.insert(self.next_id, (key, pair));
+            self.next_id += 1;
+            self.version = self.version.wrapping_add(1);
+        }
+    }
+    pub fn remove(&mut self, key: &ValueHasher) -> Option<HashPair> {
+        let id = self.index.remove(key)?;
+        self.version = self.version.wrapping_add(1);
+        self.rows.remove(&id).map(|(_, pair)| pair)
+    }
+    pub fn clear(&mut self) {
+        self.index.clear();
+        self.rows.clear();
+        self.version = self.version.wrapping_add(1);
+    }
+}
+
 /// Actual storage for Ruby values, including boxed objects and immediates.
 #[derive(Debug, Clone)]
 pub enum RValue {
@@ -46,7 +112,7 @@ pub enum RValue {
     Instance(RInstance),
     Proc(RProc),
     Array(RefCell<Vec<Rc<RObject>>>),
-    Hash(RefCell<RHash>),
+    Hash(RefCell<OrderedHash>),
     /// (bytes, is_utf8)
     /// FIXME: currently, we compare strings by bytes only, so is_utf8 is unused.
     String(RefCell<Vec<u8>>, Cell<bool>),
@@ -365,6 +431,10 @@ impl RObject {
     }
 
     pub fn hash(h: RHash) -> Self {
+        Self::ordered_hash(h.into_iter().collect())
+    }
+
+    pub(crate) fn ordered_hash(h: OrderedHash) -> Self {
         RObject {
             tt: RType::Hash,
             value: RValue::Hash(RefCell::new(h)),
@@ -791,7 +861,7 @@ impl RObject {
         }
     }
 
-    pub(crate) fn hash_borrow_mut(&self) -> Result<std::cell::RefMut<'_, RHash>, Error> {
+    pub(crate) fn hash_borrow_mut(&self) -> Result<std::cell::RefMut<'_, OrderedHash>, Error> {
         match &self.value {
             RValue::Hash(h) => Ok(h.borrow_mut()),
             _ => Err(Error::TypeMismatch),

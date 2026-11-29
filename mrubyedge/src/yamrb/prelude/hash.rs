@@ -293,7 +293,7 @@ fn mrb_hash_dup(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error
             ));
         }
     };
-    Ok(Rc::new(RObject::hash(hash)))
+    Ok(Rc::new(RObject::ordered_hash(hash)))
 }
 
 // Hash#empty?: Returns true if the hash contains no key-value pairs
@@ -427,7 +427,7 @@ fn mrb_hash_merge(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Erro
         result.insert(key_hash.clone(), (key.clone(), value.clone()));
     }
 
-    Ok(RObject::hash(result).to_refcount_assigned())
+    Ok(RObject::ordered_hash(result).to_refcount_assigned())
 }
 
 // Hash#merge!: Adds the contents of other_hash to self (destructive)
