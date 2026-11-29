@@ -121,7 +121,10 @@ fn rust_nomethod_rescue_test() {
         .as_ref()
         .try_into()
         .unwrap();
-    assert!(result.contains("rescued: Method not found"));
+    assert_eq!(
+        result,
+        "rescued: undefined method 'dummy_nomethod' for Object"
+    );
 }
 
 #[test]

@@ -401,24 +401,49 @@ pub fn mrb_object_to_s(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>
 }
 
 pub fn mrb_object_raise(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    if let Some(RValue::Exception(exception)) = args.first().map(|arg| &arg.value) {
-        vm.pending_exception = Some(exception.clone());
-        return Err(exception.error_type.borrow().clone());
-    }
-    // raise SomeClass, "message" (or raise SomeClass)
-    if let Some(RValue::Class(klass)) = args.first().map(|a| &a.value) {
-        let class_name = klass.full_name();
-        let msg = match args.get(1) {
-            Some(arg) => String::try_from(arg.as_ref())?,
-            None => class_name.clone(),
-        };
-        return Err(Error::TaggedError(class_name, msg));
-    }
-    let msg = match args.first() {
-        Some(arg) => String::try_from(arg.as_ref())?,
-        None => String::new(),
+    super::module::arity(args.len(), 0, 2)?;
+    let target = match args.first() {
+        None => vm.globals.get("$!").filter(|v| !v.is_nil()).cloned(),
+        Some(v) => Some(v.clone()),
     };
-    Err(Error::RuntimeError(msg))
+    let Some(target) = target else {
+        return Err(Error::RuntimeError(String::new()));
+    };
+    let message = args.get(1).filter(|v| !v.is_nil());
+    let object = match &target.value {
+        RValue::String(_, _) if args.len() == 1 => {
+            return Err(Error::RuntimeError(String::try_from(target.as_ref())?));
+        }
+        RValue::Class(_) => mrb_funcall(
+            vm,
+            Some(target),
+            "new",
+            message.map_or(&[][..], std::slice::from_ref),
+        )?,
+        RValue::Exception(_) => match message {
+            Some(message) => {
+                mrb_funcall(vm, Some(target), "exception", std::slice::from_ref(message))?
+            }
+            None => target,
+        },
+        _ => {
+            return Err(Error::TaggedError(
+                "TypeError".into(),
+                "exception class/object expected".into(),
+            ));
+        }
+    };
+    let RValue::Exception(exception) = &object.value else {
+        return Err(Error::TaggedError(
+            "Exception".into(),
+            "exception object expected".into(),
+        ));
+    };
+    if exception.backtrace.is_empty() && exception.raised_trace.borrow().is_none() {
+        exception.raised_trace.replace(Some(vm.backtrace()));
+    }
+    vm.pending_exception = Some(exception.clone());
+    Err(exception.error_type.borrow().clone())
 }
 
 fn mrb_object_nil_p(_vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
