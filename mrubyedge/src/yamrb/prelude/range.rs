@@ -16,12 +16,6 @@ use crate::{
 pub(crate) fn initialize_range(vm: &mut VM) {
     let range_class = vm.define_standard_class("Range");
 
-    mrb_define_cmethod(
-        vm,
-        range_class.clone(),
-        "include?",
-        Box::new(mrb_range_is_include),
-    );
     mrb_define_cmethod(vm, range_class.clone(), "each", Box::new(mrb_range_each));
 
     let enumerable_module = vm.get_module_by_name("Enumerable");
@@ -104,36 +98,75 @@ pub(crate) fn initialize_range(vm: &mut VM) {
             }),
         );
     }
+    for name in ["include?", "member?", "==="] {
+        mrb_define_cmethod(
+            vm,
+            range_class.clone(),
+            name,
+            Box::new(mrb_range_is_include),
+        );
+    }
+    mrb_define_cmethod(
+        vm,
+        range_class.clone(),
+        "initialize",
+        Box::new(|_, _| Err(Error::NameError("range already initialized".into()))),
+    );
+    mrb_define_cmethod(
+        vm,
+        range_class.clone(),
+        "initialize_copy",
+        Box::new(|vm, args| {
+            super::module::arity(vm.native_args(args).len(), 1, 1)?;
+            let this = vm.getself()?;
+            if vm.copying(&this) {
+                Ok(this)
+            } else {
+                Err(Error::NameError("range already initialized".into()))
+            }
+        }),
+    );
+    mrb_define_cmethod(
+        vm,
+        range_class.clone(),
+        "hash",
+        Box::new(|vm, args| {
+            super::module::arity(vm.native_args(args).len(), 0, 0)?;
+            let this = vm.getself()?;
+            let RValue::Range(a, b, exc) = &this.value else {
+                return Err(Error::TypeMismatch);
+            };
+            let mut code = *exc as i64;
+            for item in [a, b] {
+                let part: i64 = mrb_funcall(vm, Some(item.clone()), "hash", &[])?
+                    .as_ref()
+                    .try_into()?;
+                code = code.wrapping_mul(31).wrapping_add(part);
+            }
+            Ok(RObject::integer_rc(code))
+        }),
+    );
 }
 
 pub fn mrb_range_is_include(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
-    match &this.value {
-        RValue::Range(start, end, exclusive) => {
-            let obj = args[0].clone();
-            match (&start.value, &end.value, &obj.value) {
-                (RValue::Integer(start), RValue::Integer(end), RValue::Integer(obj)) => {
-                    if *exclusive {
-                        Ok(RObject::boolean_rc(*start <= *obj && *obj < *end))
-                    } else {
-                        Ok(RObject::boolean_rc(*start <= *obj && *obj <= *end))
-                    }
-                }
-                (RValue::Integer(start), RValue::Integer(end), RValue::Float(obj)) => {
-                    let obj = *obj as i64;
-                    if *exclusive {
-                        Ok(RObject::boolean_rc(*start <= obj && obj < *end))
-                    } else {
-                        Ok(RObject::boolean_rc(*start <= obj && obj <= *end))
-                    }
-                }
-                _ => Ok(RObject::boolean_rc(false)),
-            }
+    let RValue::Range(beg, end, excl) = &this.value else {
+        return Err(Error::TypeMismatch);
+    };
+    let [obj] = vm.native_args(args) else {
+        return Err(Error::ArgumentError("expected one argument".into()));
+    };
+    for (bound, first) in [(beg, true), (end, false)] {
+        if bound.is_nil() {
+            continue;
         }
-        _ => Err(Error::RuntimeError(
-            "Range#include? must be called on a Range".to_string(),
-        )),
+        let sign = mrb_funcall(vm, Some(bound.clone()), "<=>", std::slice::from_ref(obj))?;
+        if !matches!(sign.value, RValue::Integer(n) if if first {n <= 0} else {n > 0 || n == 0 && !excl})
+        {
+            return Ok(RObject::boolean_rc(false));
+        }
     }
+    Ok(RObject::boolean_rc(true))
 }
 
 pub fn mrb_range_each(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
