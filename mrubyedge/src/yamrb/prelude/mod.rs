@@ -12,6 +12,7 @@ pub mod enumerable;
 pub mod exception;
 pub mod falseclass;
 pub mod float;
+pub(crate) mod gc;
 pub mod hash;
 pub mod integer;
 pub mod module;
@@ -44,6 +45,7 @@ pub fn prelude(vm: &mut VM) {
     falseclass::initialize_falseclass(vm);
     symbol::initialize_symbol(vm);
     proc::initialize_proc(vm);
+    gc::initialize(vm);
     defined::initialize(vm);
     string::initialize_string(vm);
     enumerable::initialize_enumerable(vm);

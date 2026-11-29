@@ -101,6 +101,7 @@ pub(crate) struct ExecutionFrame {
 }
 
 pub struct VM {
+    pub(crate) heap: Rc<super::prelude::gc::Heap>,
     pub irep: Rc<IREP>,
 
     pub id: usize,
@@ -379,6 +380,7 @@ impl VM {
         };
 
         let mut vm = VM {
+            heap: Default::default(),
             id,
             bytecode,
             irep,
@@ -751,6 +753,7 @@ impl VM {
         if self.current_regs()[0].is_none() {
             self.current_regs()[0].replace(top_self.clone());
         }
+        let _heap = super::prelude::gc::ActiveHeap::enter(&self.heap);
         let mut unwinding = false;
 
         loop {
@@ -821,6 +824,7 @@ impl VM {
                 }
             }
 
+            self.heap.step();
             let pc = self.pc.get();
             if pc >= self.current_irep.code.len() {
                 // reached end of the IREP

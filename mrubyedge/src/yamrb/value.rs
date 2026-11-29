@@ -231,6 +231,10 @@ impl IvarMap {
         self.get(key).is_some()
     }
 
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Rc<RObject>> {
+        self.slots.iter().flatten().map(|(_, _, value)| value)
+    }
+
     pub fn keys(&self) -> impl Iterator<Item = &Rc<str>> {
         self.slots
             .iter()
@@ -564,7 +568,9 @@ impl RObject {
     }
 
     pub fn to_refcount_assigned(self) -> Rc<Self> {
-        Rc::new(self).with_assigned_object_id()
+        let object = Rc::new(self).with_assigned_object_id();
+        super::prelude::gc::track(&object);
+        object
     }
 
     pub(crate) fn with_assigned_object_id(self: Rc<Self>) -> Rc<Self> {
