@@ -1,9 +1,9 @@
-use std::ops::Range;
 use super::module::arity;
 use super::numeric::arg;
 use super::numeric::as_integer;
 use crate::yamrb::helpers::mrb_call_block;
 use crate::yamrb::helpers::mrb_call_block_breakable;
+use std::ops::Range;
 use std::rc::Rc;
 
 use crate::{
@@ -26,7 +26,6 @@ type StringMethod = fn(&mut VM, &[Value]) -> ResultValue;
 pub(crate) fn initialize_string(vm: &mut VM) {
     let string_class = vm.define_standard_class("String");
 
-    
     mrb_define_cmethod(vm, string_class.clone(), "[]", Box::new(mrb_string_slice));
     mrb_define_cmethod(
         vm,
@@ -189,20 +188,35 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         Box::new(|_, _| Ok(text("UTF-8"))),
     );
     mrb_define_cmethod(vm, string_class.clone(), "initialize", Box::new(initialize));
-    mrb_define_cmethod(vm, string_class.clone(), "initialize_copy", Box::new(replace));
+    mrb_define_cmethod(
+        vm,
+        string_class.clone(),
+        "initialize_copy",
+        Box::new(replace),
+    );
     mrb_define_cmethod(vm, string_class.clone(), "replace", Box::new(replace));
     mrb_define_cmethod(vm, string_class.clone(), "<=>", Box::new(compare));
     mrb_define_cmethod(vm, string_class.clone(), "==", Box::new(equal));
     mrb_define_cmethod(vm, string_class.clone(), "eql?", Box::new(equal));
     mrb_define_cmethod(vm, string_class.clone(), "hash", Box::new(hash));
-    mrb_define_cmethod(vm, string_class.clone(), "to_s", Box::new(super::object::mrb_self));
+    mrb_define_cmethod(
+        vm,
+        string_class.clone(),
+        "to_s",
+        Box::new(super::object::mrb_self),
+    );
     mrb_define_cmethod(vm, string_class.clone(), "b", Box::new(binary));
     mrb_define_cmethod(vm, string_class.clone(), "+", Box::new(add));
     mrb_define_cmethod(vm, string_class.clone(), "*", Box::new(multiply));
     mrb_define_cmethod(vm, string_class.clone(), "<<", Box::new(append));
     mrb_define_cmethod(vm, string_class.clone(), "clear", Box::new(clear));
     mrb_define_cmethod(vm, string_class.clone(), "empty?", Box::new(empty));
-    mrb_define_cmethod(vm, string_class.clone(), "length", Box::new(mrb_string_size));
+    mrb_define_cmethod(
+        vm,
+        string_class.clone(),
+        "length",
+        Box::new(mrb_string_size),
+    );
     mrb_define_cmethod(vm, string_class.clone(), "bytesize", Box::new(bytesize));
     mrb_define_cmethod(vm, string_class.clone(), "bytes", Box::new(bytes));
     mrb_define_cmethod(vm, string_class.clone(), "chars", Box::new(chars));
@@ -505,15 +519,6 @@ fn mrb_string_index(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Er
     }
 }
 
-fn mrb_string_ord(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    if let Some(ch) = this.chars().next() {
-        Ok(RObject::integer_rc(ch as i64))
-    } else {
-        Err(Error::ArgumentError("empty string".to_string()))
-    }
-}
-
 fn mrb_string_split(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: String = vm.getself()?.as_ref().try_into()?;
 
@@ -612,30 +617,6 @@ fn mrb_string_include(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
 /// Returns an array of characters.
 /// If UTF-8 flag is true, splits by runes (UTF-8 characters).
 /// If UTF-8 flag is false, splits by bytes.
-fn mrb_string_chars(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-
-    let is_utf8 = this.string_is_utf8()?;
-
-    let bytes: Vec<u8> = this.as_ref().try_into()?;
-
-    let result: Vec<Rc<RObject>> = if is_utf8 {
-        // Split by UTF-8 characters (runes)
-        let s = String::from_utf8_lossy(&bytes);
-        s.chars()
-            .map(|c| Rc::new(RObject::string(c.to_string())))
-            .collect()
-    } else {
-        // Split by bytes
-        bytes
-            .into_iter()
-            .map(|b| Rc::new(RObject::string_from_vec(vec![b])))
-            .collect()
-    };
-
-    Ok(Rc::new(RObject::array(result)))
-}
-
 fn mrb_string_upcase(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: String = vm.getself()?.as_ref().try_into()?;
     Ok(Rc::new(RObject::string(this.to_uppercase())))
