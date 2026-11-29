@@ -991,10 +991,12 @@ fn hash_aset_fast(vm: &mut VM, recv: &Rc<RObject>) -> bool {
     match vm.hash_aset_fast.get() {
         Some(verdict) => verdict,
         None => {
-            let pristine = vm
-                .resolve_method_cached(&vm.hash_class, "[]=")
-                .and_then(|(_, m)| m.func)
-                == vm.hash_aset_func.get();
+            let pristine =
+                vm.resolve_method_cached(&vm.hash_class, "[]=")
+                    .is_some_and(|(owner, method)| {
+                        owner.method_visibility("[]=") == Visibility::Public
+                            && method.func == vm.hash_aset_func.get()
+                    });
             vm.hash_aset_fast.set(Some(pristine));
             pristine
         }
