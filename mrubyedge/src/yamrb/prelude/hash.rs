@@ -28,18 +28,6 @@ type ResultValue = Result<Value, Error>;
 pub(crate) fn initialize_hash(vm: &mut VM) {
     let hash_class = vm.define_standard_class("Hash");
 
-    mrb_define_cmethod(
-        vm,
-        hash_class.clone(),
-        "[]",
-        Box::new(mrb_hash_get_index_self),
-    );
-    mrb_define_cmethod(
-        vm,
-        hash_class.clone(),
-        "[]=",
-        Box::new(mrb_hash_set_index_self),
-    );
     mrb_define_cmethod(vm, hash_class.clone(), "clear", Box::new(mrb_hash_clear));
     mrb_define_cmethod(vm, hash_class.clone(), "dup", Box::new(mrb_hash_dup));
     mrb_define_cmethod(
@@ -49,12 +37,6 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
         Box::new(mrb_hash_delete_self),
     );
     mrb_define_cmethod(vm, hash_class.clone(), "empty?", Box::new(mrb_hash_empty));
-    mrb_define_cmethod(
-        vm,
-        hash_class.clone(),
-        "has_key?",
-        Box::new(mrb_hash_has_key),
-    );
     mrb_define_cmethod(
         vm,
         hash_class.clone(),
@@ -93,15 +75,13 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
     let enumerable_module = vm.get_module_by_name("Enumerable");
     mrb_include_module(&hash_class, enumerable_module).expect("failed to include Enumerable");
     mrb_define_cmethod(vm, hash_class.clone(), "initialize", Box::new(initialize));
+    mrb_define_cmethod(vm, hash_class.clone(), "[]", Box::new(index));
+    mrb_define_cmethod(vm, hash_class.clone(), "[]=", Box::new(store));
+    mrb_define_cmethod(vm, hash_class.clone(), "has_key?", Box::new(has_key));
 }
 
 pub fn mrb_hash_new(_: &mut VM, _: &[Value]) -> ResultValue {
     Ok(RObject::hash(RHashMap::default()).to_refcount_assigned())
-}
-
-fn mrb_hash_get_index_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    mrb_hash_get_index(this, args[0].clone())
 }
 
 pub fn mrb_hash_get_index(this: Value, key: Value) -> ResultValue {
@@ -110,13 +90,6 @@ pub fn mrb_hash_get_index(this: Value, key: Value) -> ResultValue {
         .map(|p| p.1.clone())
         .or_else(|| h.default.clone())
         .unwrap_or_else(RObject::nil_rc))
-}
-
-fn mrb_hash_set_index_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let key = args[0].clone();
-    let value = args[1].clone();
-    mrb_hash_set_index(this, key, value)
 }
 
 pub fn mrb_hash_set_index(this: Value, key: Value, value: Value) -> ResultValue {
@@ -292,20 +265,6 @@ fn mrb_hash_empty(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Err
 }
 
 // Hash#has_key?: Returns true if the given key is present in the hash
-fn mrb_hash_has_key(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let key = args[0].as_hash_key()?;
-    let hash = match &this.value {
-        RValue::Hash(h) => h,
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#has_key? must be called on a hash".to_string(),
-            ));
-        }
-    };
-    Ok(RObject::boolean_rc(hash.borrow().contains_key(&key)))
-}
-
 // Hash#has_value?: Returns true if the given value is present for some key in the hash
 fn mrb_hash_has_value(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
@@ -583,4 +542,27 @@ pub(crate) fn put(vm: &mut VM, this: &Value, key: Value, value: Value) -> Result
         .unwrap_or_else(|| stored_key(key));
     h.insert(code, (copy, value.clone()));
     Ok(value)
+}
+
+fn index(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let args = vm.native_args(args);
+    arity(args.len(), 1, 1)?;
+    let this = vm.getself()?;
+    lookup(vm, this, args[0].clone())
+}
+
+fn store(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let args = vm.native_args(args);
+    arity(args.len(), 2, 2)?;
+    let this = vm.getself()?;
+    put(vm, &this, args[0].clone(), args[1].clone())
+}
+
+fn has_key(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let args = vm.native_args(args);
+    arity(args.len(), 1, 1)?;
+    let this = vm.getself()?;
+    let h = table(&this)?;
+    let id = key_for(vm, h, &args[0])?;
+    Ok(RObject::boolean_rc(h.borrow().contains_key(&id)))
 }
