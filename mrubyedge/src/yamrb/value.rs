@@ -187,6 +187,10 @@ pub struct IvarMap {
 }
 
 impl IvarMap {
+    pub(crate) fn thaw(&mut self) {
+        self.frozen = false;
+    }
+
     pub(crate) fn remove(&mut self, key: &str) -> Option<Rc<RObject>> {
         let index = self
             .slots
@@ -337,6 +341,13 @@ thread_local! {
 }
 
 impl RObject {
+    pub(crate) fn dup_object(&self) -> Rc<Self> {
+        let copy = self.clone();
+        copy.object_id.set(UNSET_OBJECT_ID);
+        copy.singleton_class.replace(None);
+        copy.to_refcount_assigned()
+    }
+
     pub(crate) fn same_identity(&self, other: &Self) -> bool {
         if std::ptr::eq(self, other) {
             return true;
@@ -1278,6 +1289,16 @@ pub struct RModule {
 }
 
 impl RModule {
+    pub(crate) fn copy_methods_from(&self, m: &Self) {
+        self.procs.replace(m.procs.borrow().clone());
+        self.visibility.replace(m.visibility.borrow().clone());
+        self.undefined.replace(m.undefined.borrow().clone());
+        self.mixed_in_modules
+            .replace(m.mixed_in_modules.borrow().clone());
+        self.prepended.replace(m.prepended.borrow().clone());
+        self.consts.replace(m.consts.borrow().clone());
+    }
+
     pub fn mark_unimplemented(&self, name: &str) {
         if let Some(method) = self.procs.borrow_mut().get_mut(name) {
             method.unimplemented = true;

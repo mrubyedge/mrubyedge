@@ -1131,3 +1131,59 @@ fn instance_eval(vm: &mut VM, _: &[Value]) -> ResultValue {
         crate::yamrb::vm::TargetContext::Class(sc),
     )
 }
+
+fn copy(vm: &mut VM, clone: bool) -> ResultValue {
+    let src = vm.getself()?;
+    if src.is_immediate() || matches!(src.tt, RType::Symbol | RType::Float) {
+        return Ok(src);
+    }
+    let duplicate = match &src.value {
+        RValue::Class(c) => {
+            let new = Rc::new(RClass::new("", c.super_class.clone(), None));
+            new.instance_type.set(super::class::instance_type(c));
+            new.update_module_weakref();
+            new.module.copy_methods_from(&c.module);
+            RObject::class(new, vm)
+        }
+        RValue::Module(m) => {
+            let new = Rc::new(RModule::new(""));
+            new.copy_methods_from(m);
+            RObject::class_or_module(new, vm)
+        }
+        _ => src.dup_object(),
+    };
+    let mut iv = src.ivar.borrow().clone();
+    iv.thaw();
+    duplicate.ivar.replace(iv);
+    if (clone || matches!(src.tt, RType::Class | RType::Module))
+        && let Some(sc) = src.get_singleton_class()
+    {
+        let new = Rc::new(RClass::new_singleton(
+            &format!(
+                "#<Class:{}>",
+                duplicate
+                    .namespace()
+                    .map_or_else(|_| duplicate.get_class(vm).full_name(), |m| m.full_name())
+            ),
+            sc.super_class.clone(),
+            None,
+        ));
+        new.update_module_weakref();
+        new.module.copy_methods_from(&sc.module);
+        new.attached.replace(Some(Rc::downgrade(&duplicate)));
+        duplicate.set_singleton_class(Some(new));
+    }
+    let previous = vm.copying_object.replace(duplicate.clone());
+    let result = mrb_funcall(
+        vm,
+        Some(duplicate.clone()),
+        "initialize_copy",
+        std::slice::from_ref(&src),
+    );
+    vm.copying_object = previous;
+    result?;
+    if clone && src.is_frozen() {
+        duplicate.freeze()
+    }
+    Ok(duplicate)
+}

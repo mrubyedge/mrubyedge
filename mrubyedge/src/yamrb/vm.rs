@@ -101,6 +101,7 @@ pub(crate) struct ExecutionFrame {
 }
 
 pub struct VM {
+    pub(crate) copying_object: Option<Rc<RObject>>,
     pub(crate) default_visibility: Rc<Cell<Visibility>>,
     pub(crate) lexical_nesting: Rc<[Rc<RModule>]>,
     pub lexical_scope: TargetContext,
@@ -283,6 +284,12 @@ impl RFnStack {
 }
 
 impl VM {
+    pub(crate) fn copying(&self, receiver: &Rc<RObject>) -> bool {
+        self.copying_object
+            .as_ref()
+            .is_some_and(|obj| Rc::ptr_eq(obj, receiver))
+    }
+
     pub(crate) fn forward_keywords(&self) {
         self.kargs.replace(self.keyword_hash());
     }
@@ -468,6 +475,7 @@ impl VM {
             lexical_scope: target_class.clone(),
             lexical_nesting: Rc::default(),
             default_visibility: Rc::default(),
+            copying_object: None,
             target_class,
             exception,
             const_version,
