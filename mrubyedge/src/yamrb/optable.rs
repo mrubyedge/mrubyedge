@@ -2875,26 +2875,21 @@ pub(crate) fn op_class(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 
 pub(crate) fn op_module(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
-    let name = vm.current_irep.syms[b as usize].clone();
-    let name = name.name;
-    let parent_module = current_namespace(vm);
-    let module = vm.define_module(&name, parent_module.clone());
-
-    let module_value = Rc::new(RObject::module(module.clone()));
-    // One canonical wrapper shared by the constant and the body's self
-    // register; two wrappers made body-self singletons invisible to
-    // constant lookups.
-    vm.bump_const_version();
-    if let Some(parent) = parent_module {
-        parent
-            .consts
-            .borrow_mut()
-            .insert(name.clone(), module_value.clone());
+    let name = vm.current_irep.syms[b as usize].name.clone();
+    let ns = declaration_namespace(vm, a as usize)?;
+    let obj = if let Some(obj) = super::prelude::module::find_const(vm, &ns, &name, false) {
+        if !matches!(&obj.value, RValue::Module(_)) {
+            return Err(Error::TypeMismatch);
+        }
+        obj
     } else {
-        vm.consts.insert(name.clone(), module_value.clone());
-    }
-
-    vm.current_regs()[a as usize].replace(module_value);
+        RObject::class_or_module(ns.clone(), vm).check_frozen()?;
+        let ns = (!Rc::ptr_eq(&ns, &vm.object_class.module)).then_some(ns);
+        let m = vm.define_module(&name, ns);
+        vm.bump_const_version();
+        RObject::class_or_module(m, vm)
+    };
+    vm.current_regs()[a as usize] = Some(obj);
     Ok(())
 }
 

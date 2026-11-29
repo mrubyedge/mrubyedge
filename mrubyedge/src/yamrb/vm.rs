@@ -1060,8 +1060,10 @@ impl VM {
         if let Some(ref parent) = parent_module {
             module.parent.replace(Some(parent.clone()));
         }
-        let object = RObject::module(module.clone()).to_refcount_assigned();
-        self.consts.insert(name.to_string(), object.clone());
+        let object = RObject::class_or_module(module.clone(), self);
+        if parent_module.is_none() {
+            self.consts.insert(name.to_string(), object.clone());
+        }
         if let Some(parent) = parent_module {
             parent.consts.borrow_mut().insert(name.to_string(), object);
         } else {
