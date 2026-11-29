@@ -5,8 +5,33 @@ use crate::{
     yamrb::{helpers::mrb_define_cmethod, value::*, vm::VM},
 };
 
+type Value = Rc<RObject>;
+type ResultValue = Result<Value, Error>;
+
+pub(crate) fn arity(given: usize, min: usize, max: usize) -> Result<(), Error> {
+    if (min..=max).contains(&given) {
+        return Ok(());
+    }
+    let expected = if min == max {
+        min.to_string()
+    } else if max == usize::MAX {
+        format!("{min}+")
+    } else {
+        format!("{min}..{max}")
+    };
+    Err(Error::ArgumentError(format!(
+        "wrong number of arguments (given {given}, expected {expected})"
+    )))
+}
+
 pub(crate) fn initialize_module(vm: &mut VM) {
     let module_class = vm.define_standard_class("Module");
+    mrb_define_cmethod(
+        vm,
+        module_class.clone(),
+        "method_defined?",
+        Box::new(method_defined),
+    );
     mrb_define_cmethod(
         vm,
         module_class.clone(),
@@ -89,4 +114,19 @@ fn mrb_module_ancestors(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject
         .map(|m| RObject::module(m.clone()).to_refcount_assigned())
         .collect();
     Ok(RObject::array(ancestors).to_refcount_assigned())
+}
+
+fn method_defined(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 1, 2)?;
+    let module = vm.getself()?.namespace()?;
+    let name = args[0].intern()?.name;
+    let inherit = args.get(1).is_none_or(|v| v.is_truthy());
+    let modules = if inherit {
+        module.chain()
+    } else {
+        vec![module]
+    };
+    Ok(RObject::boolean_rc(
+        modules.iter().any(|m| m.procs.borrow().contains_key(&name)),
+    ))
 }

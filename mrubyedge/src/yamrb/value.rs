@@ -496,6 +496,14 @@ impl RObject {
         !self.is_falsy()
     }
 
+    pub(crate) fn namespace(&self) -> Result<Rc<RModule>, Error> {
+        match &self.value {
+            RValue::Class(c) => Ok(c.module.clone()),
+            RValue::Module(m) => Ok(m.clone()),
+            _ => Err(Error::TypeMismatch),
+        }
+    }
+
     pub fn is_nil(&self) -> bool {
         matches!(self.tt, RType::Nil)
     }
@@ -1140,6 +1148,13 @@ impl RModule {
     // Alias
     pub fn get_const_by_name(&self, name: &str) -> Option<Rc<RObject>> {
         self.getmcnst(name)
+    }
+
+    pub(crate) fn chain(self: &Rc<Self>) -> Vec<Rc<RModule>> {
+        match self.underlying.borrow().as_ref().and_then(Weak::upgrade) {
+            Some(c) => build_lookup_chain(&c),
+            None => build_module_lookup_chain(self),
+        }
     }
 
     pub fn find_method(&self, name: &str) -> Option<RProc> {
