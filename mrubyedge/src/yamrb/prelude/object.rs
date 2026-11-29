@@ -81,6 +81,24 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
     mrb_define_cmethod(vm, object_class.clone(), "respond_to_missing?", Box::new(mrb_object_nil_p));
     mrb_define_cmethod(vm, object_class.clone(), "send", Box::new(object_send));
         let basic = vm.get_class_by_name("BasicObject");
+    let singleton = RObject::class_or_module(object_class.clone(), vm)
+        .initialize_or_get_singleton_class_for_class(vm);
+    let module_functions: &[(&str, NativeMethod)] = &[
+        ("raise", mrb_object_raise),
+        ("loop", mrb_object_loop),
+        ("lambda", mrb_object_lambda),
+        ("proc", mrb_object_proc),
+        ("block_given?", mrb_object_block_given),
+        ("iterator?", mrb_object_block_given),
+    ];
+    for &(name, f) in module_functions {
+        mrb_define_cmethod(vm, object_class.clone(), name, Box::new(f));
+        object_class
+            .visibility
+            .borrow_mut()
+            .insert(name.into(), Visibility::Private);
+        mrb_define_cmethod(vm, singleton.clone(), name, Box::new(f));
+    }
     let basic_methods: &[(&str, NativeMethod)] = &[
         ("==", mrb_object_double_eq),
         ("!", negate),
@@ -122,27 +140,8 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
         Box::new(mrb_object_object_id),
     );
         mrb_define_cmethod(vm, object_class.clone(), "to_s", Box::new(mrb_object_to_s));
-        mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "raise",
-        Box::new(mrb_object_raise),
-    );
-    mrb_define_cmethod(vm, object_class.clone(), "nil?", Box::new(mrb_object_nil_p));
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "block_given?",
-        Box::new(mrb_object_block_given),
-    );
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "lambda",
-        Box::new(mrb_object_lambda),
-    );
-    mrb_define_cmethod(vm, object_class.clone(), "proc", Box::new(mrb_object_proc));
-    mrb_define_cmethod(vm, object_class.clone(), "is_a?", Box::new(mrb_object_is_a));
+            mrb_define_cmethod(vm, object_class.clone(), "nil?", Box::new(mrb_object_nil_p));
+                mrb_define_cmethod(vm, object_class.clone(), "is_a?", Box::new(mrb_object_is_a));
     mrb_define_cmethod(
         vm,
         object_class.clone(),
@@ -168,8 +167,7 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
         "extend",
         Box::new(mrb_object_extend),
     );
-    mrb_define_cmethod(vm, object_class.clone(), "loop", Box::new(mrb_object_loop));
-    mrb_define_cmethod(
+        mrb_define_cmethod(
         vm,
         object_class.clone(),
         "respond_to?",
@@ -483,7 +481,10 @@ fn mrb_object_class(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
 }
 
 fn mrb_object_loop(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let block = args[0].clone();
+    let block = args
+        .first()
+        .cloned()
+        .ok_or_else(|| Error::ArgumentError("no block given".into()))?;
     if !matches!(block.value, RValue::Proc(_)) {
         return Err(Error::ArgumentError(
             "Object#loop expects a block".to_string(),
@@ -968,31 +969,25 @@ fn mrb_object_extend(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
         ));
     }
 
-    // Initialize or get singleton class
-    let singleton_class = this.initialize_or_get_singleton_class(vm);
-
-    // Extend with each module argument
+    this.check_frozen()?;
+    let singleton = match this.tt {
+        RType::Class | RType::Module => this.initialize_or_get_singleton_class_for_class(vm),
+        _ => this.initialize_or_get_singleton_class(vm),
+    };
     for arg in args.iter().rev() {
-        let module = match &arg.value {
-            RValue::Module(m) => m.clone(),
-            RValue::Class(c) => c.module.clone(),
-            RValue::Nil => {
-                continue;
-            }
-            _ => {
-                return Err(Error::ArgumentError(
-                    "wrong argument type (expected Module)".to_string(),
-                ));
-            }
+        let RValue::Module(m) = &arg.value else {
+            return Err(Error::TypeMismatch);
         };
-
-        // Add module to extended_modules
-        singleton_class
-            .extended_modules
-            .borrow_mut()
-            .insert(0, module);
+        super::module::mrb_include_module(&singleton, m.clone())?;
+        vm.bump_method_version();
+        vm.bump_const_version();
+        mrb_funcall(
+            vm,
+            Some(arg.clone()),
+            "extended",
+            std::slice::from_ref(&this),
+        )?;
     }
-
     Ok(this)
 }
 
