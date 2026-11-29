@@ -167,6 +167,15 @@ pub(crate) fn initialize_object(vm: &mut VM) {
         .borrow_mut()
         .insert("MRUBY_REVISION".into(), revision.clone());
     vm.consts.insert("MRUBY_REVISION".into(), revision);
+    let platform = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    let platform = RObject::string(platform).to_refcount_assigned();
+    platform.freeze();
+    object_class
+        .consts
+        .borrow_mut()
+        .insert("MRUBY_PLATFORM".into(), platform.clone());
+    vm.consts.insert("MRUBY_PLATFORM".into(), platform);
+
     // define global consts:
     vm.consts.insert(
         "RUBY_VERSION".to_string(),
