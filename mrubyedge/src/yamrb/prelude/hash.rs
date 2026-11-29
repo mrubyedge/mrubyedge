@@ -14,11 +14,12 @@ use std::{cell::RefCell, rc::Rc};
 
 type Value = Rc<RObject>;
 type ResultValue = Result<Value, Error>;
+type HashMethod = fn(&mut VM, &[Value]) -> ResultValue;
 
 pub(crate) fn initialize_hash(vm: &mut VM) {
     let hash_class = vm.define_standard_class("Hash");
 
-    let methods: &[(&str, fn(&mut VM, &[Value]) -> ResultValue)] = &[
+    let methods: &[(&str, HashMethod)] = &[
         ("size", mrb_hash_size),
         ("length", mrb_hash_size),
         ("initialize", initialize),
