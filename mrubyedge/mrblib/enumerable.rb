@@ -11,4 +11,39 @@ module Enumerable
     each { |*values| return true if block ? yield(*values) : values.__svalue }
     false
   end
+  def find(ifnone = nil)
+    each { |*values| return values.__svalue if yield(*values) }
+    ifnone.call if ifnone
+  end
+  alias detect find
+
+  def grep(pattern, &block)
+    result = []
+    each do |*values|
+      value = values.__svalue
+      result << (block ? yield(*values) : value) if pattern === value
+    end
+    result
+  end
+
+  def include?(obj)
+    each do |*values|
+      value = values.__svalue
+      return true if value.equal?(obj) || value == obj
+    end
+    false
+  end
+  alias member? include?
+
+  def partition
+    yes, no = [], []
+    each { |*values| (yield(*values) ? yes : no) << values.__svalue }
+    [yes, no]
+  end
+
+  def reject
+    a = []
+    each { |*values| a << values.__svalue unless yield(*values) }
+    a
+  end
 end

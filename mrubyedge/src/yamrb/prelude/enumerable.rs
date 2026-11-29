@@ -25,12 +25,6 @@ pub(crate) fn initialize_enumerable(vm: &mut VM) {
     mrb_define_module_cmethod(
         vm,
         enumerable_module.clone(),
-        "find",
-        Box::new(mrb_enumerable_find),
-    );
-    mrb_define_module_cmethod(
-        vm,
-        enumerable_module.clone(),
         "select",
         Box::new(mrb_enumerable_select),
     );
@@ -189,46 +183,6 @@ fn mrb_enumerable_map(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
 }
 
 // Enumerable#find: Returns the first element for which the block returns true
-fn mrb_enumerable_find(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let original_block = args
-        .last()
-        .cloned()
-        .ok_or_else(|| Error::ArgumentError("block should be specified".to_string()))?;
-    let found = Cell::new(false);
-    let result_box: Rc<RObject> = RObject::array(vec![]).to_refcount_assigned();
-    let result_box_ref = result_box.clone();
-    let broken: Rc<RefCell<Option<Rc<RObject>>>> = Rc::new(RefCell::new(None));
-    let broken_ref = broken.clone();
-    let wrapping_block: RFn = Box::new(move |vm: &mut VM, args: &[Rc<RObject>]| {
-        if found.get() {
-            return Ok(RObject::nil_rc());
-        }
-
-        let block = original_block.clone();
-        let result = record_and_reraise_break(vm, block, args, &broken_ref)?;
-        if result.is_truthy() {
-            mrb_funcall(
-                vm,
-                Some(result_box_ref.clone()),
-                "push",
-                std::slice::from_ref(&args[0]),
-            )?;
-            found.set(true);
-        }
-        Ok(result)
-    });
-    let this = vm.getself()?;
-    let block = rproc_from_rust_block(vm, wrapping_block)?;
-    mrb_funcall_with_block(vm, Some(this.clone()), "each", &[], Some(block))?;
-    vm.pop_fnblock()?;
-
-    if let Some(v) = broken.borrow_mut().take() {
-        return Ok(v);
-    }
-    let found = mrb_funcall(vm, result_box.into(), "pop", &[])?;
-    Ok(found)
-}
-
 // Enumerable#select: Returns a new array containing all elements for which the block returns true
 fn mrb_enumerable_select(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let original_block = super::collection::iteration_block(vm, args)?;
