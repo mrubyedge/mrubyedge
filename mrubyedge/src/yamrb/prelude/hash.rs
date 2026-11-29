@@ -28,15 +28,7 @@ type ResultValue = Result<Value, Error>;
 pub(crate) fn initialize_hash(vm: &mut VM) {
     let hash_class = vm.define_standard_class("Hash");
 
-    mrb_define_cmethod(vm, hash_class.clone(), "clear", Box::new(mrb_hash_clear));
     mrb_define_cmethod(vm, hash_class.clone(), "dup", Box::new(mrb_hash_dup));
-    mrb_define_cmethod(
-        vm,
-        hash_class.clone(),
-        "delete",
-        Box::new(mrb_hash_delete_self),
-    );
-    mrb_define_cmethod(vm, hash_class.clone(), "empty?", Box::new(mrb_hash_empty));
     mrb_define_cmethod(
         vm,
         hash_class.clone(),
@@ -86,6 +78,10 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
         "default_proc",
         Box::new(default_proc),
     );
+    mrb_define_cmethod(vm, hash_class.clone(), "delete", Box::new(delete));
+    mrb_define_cmethod(vm, hash_class.clone(), "clear", Box::new(clear));
+    mrb_define_cmethod(vm, hash_class.clone(), "empty?", Box::new(empty));
+    mrb_define_cmethod(vm, hash_class.clone(), "shift", Box::new(shift));
 }
 
 pub fn mrb_hash_new(_: &mut VM, _: &[Value]) -> ResultValue {
@@ -113,12 +109,6 @@ pub fn mrb_hash_delete(this: Value, key: Value) -> ResultValue {
         .remove(&key.as_hash_key()?)
         .map(|p| p.1)
         .unwrap_or_else(RObject::nil_rc))
-}
-
-fn mrb_hash_delete_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let key = args[0].clone();
-    mrb_hash_delete(this, key)
 }
 
 fn mrb_hash_each(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -223,27 +213,14 @@ fn test_mrb_hash_set_and_index_not_found() {
     assert!(value.is_nil());
 }
 
-fn mrb_hash_size(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let hash = match &this.value {
-        RValue::Hash(a) => a,
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#size must be called on a hash".to_string(),
-            ));
-        }
-    };
-    let hash = hash.borrow();
-    Ok(RObject::integer_rc(hash.len() as i64))
+fn mrb_hash_size(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(vm.native_args(args).len(), 0, 0)?;
+    Ok(RObject::integer_rc(
+        table(vm.getself()?.as_ref())?.borrow().len() as i64,
+    ))
 }
 
 // Hash#clear: Removes all key-value pairs from the hash (destructive)
-fn mrb_hash_clear(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    this.hash_borrow_mut()?.clear();
-    Ok(this)
-}
-
 // Hash#dup: Returns a shallow copy of the hash
 fn mrb_hash_dup(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
@@ -259,19 +236,6 @@ fn mrb_hash_dup(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error
 }
 
 // Hash#empty?: Returns true if the hash contains no key-value pairs
-fn mrb_hash_empty(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let hash = match &this.value {
-        RValue::Hash(h) => h,
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#empty? must be called on a hash".to_string(),
-            ));
-        }
-    };
-    Ok(RObject::boolean_rc(hash.borrow().is_empty()))
-}
-
 // Hash#has_key?: Returns true if the given key is present in the hash
 // Hash#has_value?: Returns true if the given value is present for some key in the hash
 fn mrb_hash_has_value(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -608,5 +572,47 @@ fn default_proc(vm: &mut VM, args: &[Value]) -> ResultValue {
         .borrow()
         .default_proc
         .clone()
+        .unwrap_or_else(RObject::nil_rc))
+}
+
+fn empty(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(vm.native_args(args).len(), 0, 0)?;
+    Ok(RObject::boolean_rc(
+        table(vm.getself()?.as_ref())?.borrow().is_empty(),
+    ))
+}
+
+fn clear(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(vm.native_args(args).len(), 0, 0)?;
+    let this = vm.getself()?;
+    this.hash_borrow_mut()?.clear();
+    Ok(this)
+}
+
+fn delete(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let args = vm.native_args(args);
+    arity(args.len(), 1, 1)?;
+    let this = vm.getself()?;
+    this.check_frozen()?;
+    let h = table(&this)?;
+    let id = key_for(vm, h, &args[0])?;
+    if let Some((_, value)) = this.hash_borrow_mut()?.remove(&id) {
+        return Ok(value);
+    }
+    if let Some(block) = vm.native_block.clone() {
+        mrb_call_block(vm, block, None, args, 0)
+    } else {
+        Ok(RObject::nil_rc())
+    }
+}
+
+fn shift(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(vm.native_args(args).len(), 0, 0)?;
+    let this = vm.getself()?;
+    let mut h = this.hash_borrow_mut()?;
+    let first = h.keys().next().cloned();
+    Ok(first
+        .and_then(|key| h.remove(&key))
+        .map(pair)
         .unwrap_or_else(RObject::nil_rc))
 }
