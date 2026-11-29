@@ -1130,7 +1130,10 @@ fn load_irep_1(reps: &mut [Irep], pos: usize) -> (IREP, usize) {
     for val in irep.pool.iter() {
         match val {
             crate::rite::PoolValue::Str(s) | crate::rite::PoolValue::SStr(s) => {
-                irep1.pool.push(RPool::Str(s.to_string_lossy().to_string()));
+                irep1.pool.push(match std::str::from_utf8(s) {
+                    Ok(text) => RPool::Str(text.to_owned()),
+                    Err(_) => RPool::Data(s.clone()),
+                });
             }
             crate::rite::PoolValue::Int32(i) => {
                 irep1.pool.push(RPool::Int(*i as i64));
@@ -1142,8 +1145,7 @@ fn load_irep_1(reps: &mut [Irep], pos: usize) -> (IREP, usize) {
                 irep1.pool.push(RPool::Float(*f));
             }
             crate::rite::PoolValue::BigInt(_) => {
-                // BigInt not yet supported, store as 0 for now
-                irep1.pool.push(RPool::Int(0));
+                irep1.pool.push(RPool::BigInt);
             }
         }
     }
