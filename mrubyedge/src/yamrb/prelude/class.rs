@@ -268,3 +268,61 @@ pub(crate) fn instance_type(class: &Rc<RClass>) -> Option<RType> {
     std::iter::successors(Some(class.clone()), |c| c.super_class.clone())
         .find_map(|c| c.instance_type.get())
 }
+
+fn attr(vm: &mut VM, args: &[Value], reader: bool, writer: bool) -> ResultValue {
+    let recv = vm.getself()?;
+    recv.check_frozen()?;
+    let module = recv.namespace()?;
+    let visibility = body_visibility(vm, &module);
+    let mut names = Vec::new();
+    for arg in args {
+        let name = arg.intern()?.name;
+        if !super::object::valid_ivar(&format!("@{name}")) {
+            return Err(Error::NameError(format!("invalid attribute name: {name}")));
+        }
+        for setter in [false, true] {
+            if (setter && !writer) || (!setter && !reader) {
+                continue;
+            }
+            let key: Rc<str> = format!("@{name}").into();
+            let hash = crate::yamrb::vm::fnv_hash(&key);
+            let attr = InlineAttr {
+                key: key.clone(),
+                hash,
+                setter,
+            };
+            let method_name = if setter {
+                format!("{name}=")
+            } else {
+                name.clone()
+            };
+            mrb_define_cmethod_attr(
+                vm,
+                module.clone(),
+                &method_name,
+                attr,
+                Box::new(move |vm, args| {
+                    let obj = vm.getself()?;
+                    arity(args.len(), usize::from(setter), usize::from(setter))?;
+                    if setter {
+                        obj.check_frozen()?;
+                        obj.set_ivar_hashed(key.clone(), hash, args[0].clone());
+                        Ok(args[0].clone())
+                    } else {
+                        Ok(obj.get_ivar_hashed(&key, hash))
+                    }
+                }),
+            );
+            module.visibility.borrow_mut().insert(
+                method_name.clone(),
+                if visibility == Visibility::ModuleFunction {
+                    Visibility::Private
+                } else {
+                    visibility
+                },
+            );
+            names.push(RObject::symbol(RSym::new(method_name)).to_refcount_assigned());
+        }
+    }
+    Ok(RObject::array(names).to_refcount_assigned())
+}
