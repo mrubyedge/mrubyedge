@@ -268,6 +268,15 @@ pub(crate) fn initialize_array(vm: &mut VM) {
             }
         }),
     );
+    for name in ["index", "rindex"] {
+        mrb_define_cmethod(
+            vm,
+            array_class.clone(),
+            name,
+            Box::new(move |vm, args| array_index(vm, args, name == "rindex")),
+        );
+    }
+    mrb_define_cmethod(vm, array_class.clone(), "hash", Box::new(array_hash));
 }
 
 pub fn mrb_array_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -1000,4 +1009,59 @@ fn array_slice(args: &[Rc<RObject>], len: usize) -> Result<(i64, Option<i64>), E
         [start, count] => Ok((normalize(index_number(start)?), Some(index_number(count)?))),
         _ => Err(Error::ArgumentError("wrong number of arguments".into())),
     }
+}
+
+fn array_index(vm: &mut VM, args: &[Rc<RObject>], reverse: bool) -> Result<Rc<RObject>, Error> {
+    let this = vm.getself()?;
+    let block = vm.native_block.clone();
+    let args = vm.native_args(args);
+    super::module::arity(args.len(), usize::from(block.is_none()), 1)?;
+    let arg = args.first().cloned();
+    let RValue::Array(items) = &this.value else {
+        return Err(Error::TypeMismatch);
+    };
+    let mut i = if reverse { items.borrow().len() } else { 0 };
+    loop {
+        if reverse {
+            i = i.min(items.borrow().len());
+            if i == 0 {
+                break;
+            }
+            i -= 1;
+        }
+        let Some(item) = items.borrow().get(i).cloned() else {
+            break;
+        };
+        let found = if let Some(arg) = &arg {
+            super::collection::equal(vm, &item, arg, "==")?
+        } else if let Some(block) = &block {
+            mrb_call_block(vm, block.clone(), None, &[item], 0)?.is_truthy()
+        } else {
+            return Err(Error::ArgumentError("expected a value or block".into()));
+        };
+        if found {
+            return Ok(RObject::integer_rc(i as i64));
+        }
+        if !reverse {
+            i += 1;
+        }
+    }
+    Ok(RObject::nil_rc())
+}
+
+fn array_hash(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
+    let this = vm.getself()?;
+    let code = super::collection::nonrecursive(vm, &this, &this, "hash", |vm| {
+        let mut code = 1i64;
+        let items: Vec<Rc<RObject>> = this.as_ref().try_into()?;
+        for item in items {
+            let part: i64 = mrb_funcall(vm, Some(item), "hash", &[])?
+                .as_ref()
+                .try_into()?;
+            code = code.wrapping_mul(31).wrapping_add(part);
+        }
+        Ok(code)
+    })?;
+    Ok(RObject::integer_rc(code.unwrap_or(0)))
 }
