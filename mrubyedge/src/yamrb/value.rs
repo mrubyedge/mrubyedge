@@ -461,8 +461,8 @@ impl RObject {
     pub fn exception(e: Rc<RException>) -> Self {
         RObject {
             tt: RType::Exception,
-            value: RValue::Exception(e),
-            object_id: (UNSET_OBJECT_ID).into(),
+            value: RValue::Exception(e.clone()),
+            object_id: (Rc::as_ptr(&e) as u64).into(),
             singleton_class: RefCell::new(None),
             ivar: RefCell::new(IvarMap::new()),
         }
@@ -1593,7 +1593,11 @@ impl RPool {
 pub struct RException {
     pub class: Rc<RClass>,
     pub error_type: RefCell<Error>,
-    pub message: String,
+    pub message: RefCell<String>,
+    pub(crate) has_message: Cell<bool>,
+    pub(crate) raised_trace: RefCell<Option<Vec<String>>>,
+    pub name: RefCell<Option<Rc<RObject>>>,
+    pub args: RefCell<Option<Rc<RObject>>>,
     pub backtrace: Vec<String>,
 }
 
@@ -1606,7 +1610,7 @@ impl RClass {
             Error::RuntimeError(_) => vm.get_class_by_name("RuntimeError"),
             Error::ArgumentError(_) => vm.get_class_by_name("ArgumentError"),
             Error::RangeError(_) => vm.get_class_by_name("RangeError"),
-            Error::TypeMismatch => vm.get_class_by_name("LoadError"),
+            Error::TypeMismatch => vm.get_class_by_name("TypeError"),
             Error::NoMethodError(_) => vm.get_class_by_name("NoMethodError"),
             Error::NameError(_) => vm.get_class_by_name("NameError"),
             Error::ZeroDivisionError => vm.get_class_by_name("ZeroDivisionError"),
@@ -1634,7 +1638,30 @@ impl RException {
         RException {
             class: RClass::from_error(vm, e),
             error_type: RefCell::new(e.clone()),
-            message: e.message(),
+            has_message: Cell::new(true),
+            raised_trace: RefCell::new(None),
+            message: RefCell::new(match e {
+                Error::ArgumentError(s) => s.clone(),
+                Error::NameError(s)
+                    if s.starts_with("wrong constant name ")
+                        || s.starts_with("uninitialized constant ")
+                        || s.starts_with("constant ") =>
+                {
+                    s.clone()
+                }
+                Error::NoMethodError(s) => s.clone(),
+                Error::TaggedError(tag, s) if vm.builtin_class_table.contains_key(tag.as_str()) => {
+                    s.clone()
+                }
+                _ => e.message(),
+            }),
+            name: RefCell::new(match e {
+                Error::NameError(s) => {
+                    Some(RObject::symbol(RSym::new(s.clone())).to_refcount_assigned())
+                }
+                _ => None,
+            }),
+            args: RefCell::new(None),
             backtrace: if e.is_control_flow() {
                 Vec::new()
             } else {

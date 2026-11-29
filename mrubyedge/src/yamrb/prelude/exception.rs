@@ -53,7 +53,7 @@ pub fn mrb_exception_message(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RO
     let exp = vm.getself()?;
     match &exp.value {
         RValue::Exception(e) => {
-            let message = e.as_ref().message.clone();
+            let message = e.as_ref().message.borrow().clone();
             Ok(RObject::string(message).to_refcount_assigned())
         }
         _ => Err(Error::RuntimeError(
