@@ -1,9 +1,9 @@
+use std::ops::Range;
 use super::module::arity;
 use super::numeric::arg;
 use super::numeric::as_integer;
 use crate::yamrb::helpers::mrb_call_block;
 use crate::yamrb::helpers::mrb_call_block_breakable;
-use std::ops::Range;
 use std::rc::Rc;
 
 use crate::{
@@ -26,6 +26,7 @@ type StringMethod = fn(&mut VM, &[Value]) -> ResultValue;
 pub(crate) fn initialize_string(vm: &mut VM) {
     let string_class = vm.define_standard_class("String");
 
+    
     mrb_define_cmethod(vm, string_class.clone(), "[]", Box::new(mrb_string_slice));
     mrb_define_cmethod(
         vm,
@@ -213,23 +214,13 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         Box::new(|_, _| Ok(text("UTF-8"))),
     );
     mrb_define_cmethod(vm, string_class.clone(), "initialize", Box::new(initialize));
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "initialize_copy",
-        Box::new(replace),
-    );
+    mrb_define_cmethod(vm, string_class.clone(), "initialize_copy", Box::new(replace));
     mrb_define_cmethod(vm, string_class.clone(), "replace", Box::new(replace));
     mrb_define_cmethod(vm, string_class.clone(), "<=>", Box::new(compare));
     mrb_define_cmethod(vm, string_class.clone(), "==", Box::new(equal));
     mrb_define_cmethod(vm, string_class.clone(), "eql?", Box::new(equal));
     mrb_define_cmethod(vm, string_class.clone(), "hash", Box::new(hash));
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "to_s",
-        Box::new(super::object::mrb_self),
-    );
+    mrb_define_cmethod(vm, string_class.clone(), "to_s", Box::new(super::object::mrb_self));
     mrb_define_cmethod(vm, string_class.clone(), "b", Box::new(binary));
     mrb_define_cmethod(vm, string_class.clone(), "+", Box::new(add));
     mrb_define_cmethod(vm, string_class.clone(), "*", Box::new(multiply));
@@ -373,23 +364,6 @@ fn mrb_string_size(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Er
     Ok(RObject::integer_rc(value.len() as i64))
 }
 
-fn mrb_string_mul(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    let times: i64 = args[0].as_ref().try_into()?;
-    if times < 0 {
-        return Err(Error::ArgumentError("negative argument".to_string()));
-    }
-    Ok(Rc::new(RObject::string(this.repeat(times as usize))))
-}
-
-fn mrb_string_append(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let other: String = args[0].as_ref().try_into()?;
-    this.string_borrow_mut()?
-        .extend_from_slice(other.as_bytes());
-    Ok(this)
-}
-
 fn mrb_string_slice(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: String = vm.getself()?.as_ref().try_into()?;
     let chars: Vec<char> = this.chars().collect();
@@ -464,12 +438,6 @@ fn mrb_string_slice_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
 }
 
 // Returns self with UTF-8 flag set to false (binary encoding).
-fn mrb_string_clear(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    this.string_borrow_mut()?.clear();
-    Ok(this)
-}
-
 fn mrb_string_chomp(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: String = vm.getself()?.as_ref().try_into()?;
     let result = this
@@ -495,11 +463,6 @@ fn mrb_string_chomp_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObjec
     } else {
         Ok(RObject::nil_rc())
     }
-}
-
-fn mrb_string_empty(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    Ok(RObject::boolean_rc(this.is_empty()))
 }
 
 fn mrb_string_getbyte(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
