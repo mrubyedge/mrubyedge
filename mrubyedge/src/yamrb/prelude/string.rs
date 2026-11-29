@@ -195,6 +195,7 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         );
     }
     mrb_define_cmethod(vm, string_class.clone(), "split", Box::new(split));
+    mrb_define_cmethod(vm, string_class.clone(), "each_line", Box::new(each_line));
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
@@ -985,4 +986,49 @@ fn split(vm: &mut VM, args: &[Value]) -> ResultValue {
             .collect(),
     )
     .to_refcount_assigned())
+}
+
+fn each_line(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let args = vm.native_args(args);
+    arity(args.len(), 0, 1)?;
+    let this = vm.getself()?;
+    let bytes = data(&this)?;
+    let block = vm
+        .native_block
+        .clone()
+        .ok_or_else(|| Error::TaggedError("LocalJumpError".into(), "no block given".into()))?;
+    let sep = match args.first() {
+        Some(v) if v.is_nil() => None,
+        Some(v) => Some(data(v)?),
+        None => Some(vec![b'\n']),
+    };
+    let utf8 = this.string_is_utf8()?;
+    let mut start = 0;
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        let end = match &sep {
+            Some(s) if s.is_empty() && bytes[cursor..].starts_with(b"\n\n") => {
+                let mut end = cursor + 2;
+                while bytes.get(end) == Some(&b'\n') {
+                    end += 1;
+                }
+                end
+            }
+            Some(s) if !s.is_empty() && bytes[cursor..].starts_with(s) => cursor + s.len(),
+            _ => {
+                cursor += width(&bytes[cursor..], utf8);
+                if cursor < bytes.len() {
+                    continue;
+                }
+                cursor
+            }
+        };
+        let line = string(bytes[start..end].to_vec(), utf8);
+        if let Some(value) = mrb_call_block_breakable(vm, block.clone(), None, &[line])? {
+            return Ok(value);
+        }
+        cursor = end;
+        start = end;
+    }
+    Ok(this)
 }
