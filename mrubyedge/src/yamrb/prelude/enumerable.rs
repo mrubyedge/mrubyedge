@@ -1,3 +1,4 @@
+use crate::yamrb::helpers::mrb_native_proc;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -157,33 +158,27 @@ fn record_and_reraise_break(
 }
 
 // Enumerable#to_a: Returns an array containing all elements
-fn mrb_enumerable_to_a(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+fn mrb_enumerable_to_a(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let results: Rc<RObject> = RObject::array(vec![]).to_refcount_assigned();
     let results_ref = results.clone();
-    let wrapping_block: RFn = Box::new(move |vm: &mut VM, args: &[Rc<RObject>]| {
-        mrb_funcall(
-            vm,
-            Some(results_ref.clone()),
-            "push",
-            std::slice::from_ref(&args[0]),
-        )?;
+    let wrapping_block: RFn = Box::new(move |_: &mut VM, args: &[Rc<RObject>]| {
+        results_ref
+            .array_borrow_mut()?
+            .push(super::collection::yielded_element(args));
         Ok(RObject::nil_rc())
     });
 
     let this = vm.getself()?;
-    let block = rproc_from_rust_block(vm, wrapping_block)?;
+    let block = mrb_native_proc(vm, wrapping_block)?;
     mrb_funcall_with_block(vm, Some(this.clone()), "each", &[], Some(block))?;
-    vm.pop_fnblock()?;
 
     Ok(results)
 }
 
 // Enumerable#map: Returns a new array with the results of running block once for every element
 fn mrb_enumerable_map(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let original_block = args
-        .last()
-        .cloned()
-        .ok_or_else(|| Error::ArgumentError("block should be specified".to_string()))?;
+    let original_block = super::collection::iteration_block(vm, args)?;
     let results: Rc<RObject> = RObject::array(vec![]).to_refcount_assigned();
     let results_ref = results.clone();
     let broken: Rc<RefCell<Option<Rc<RObject>>>> = Rc::new(RefCell::new(None));
@@ -191,19 +186,13 @@ fn mrb_enumerable_map(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
     let wrapping_block: RFn = Box::new(move |vm: &mut VM, args: &[Rc<RObject>]| {
         let block = original_block.clone();
         let result = record_and_reraise_break(vm, block, args, &broken_ref)?;
-        mrb_funcall(
-            vm,
-            Some(results_ref.clone()),
-            "push",
-            std::slice::from_ref(&result),
-        )?;
+        results_ref.array_borrow_mut()?.push(result.clone());
         Ok(result)
     });
 
     let this = vm.getself()?;
-    let block = rproc_from_rust_block(vm, wrapping_block)?;
+    let block = mrb_native_proc(vm, wrapping_block)?;
     mrb_funcall_with_block(vm, Some(this.clone()), "each", &[], Some(block))?;
-    vm.pop_fnblock()?;
 
     if let Some(v) = broken.borrow_mut().take() {
         return Ok(v);
@@ -254,10 +243,7 @@ fn mrb_enumerable_find(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>,
 
 // Enumerable#select: Returns a new array containing all elements for which the block returns true
 fn mrb_enumerable_select(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let original_block = args
-        .last()
-        .cloned()
-        .ok_or_else(|| Error::ArgumentError("block should be specified".to_string()))?;
+    let original_block = super::collection::iteration_block(vm, args)?;
     let results: Rc<RObject> = RObject::array(vec![]).to_refcount_assigned();
     let results_ref = results.clone();
     let broken: Rc<RefCell<Option<Rc<RObject>>>> = Rc::new(RefCell::new(None));
@@ -266,20 +252,16 @@ fn mrb_enumerable_select(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
         let block = original_block.clone();
         let result = record_and_reraise_break(vm, block, args, &broken_ref)?;
         if result.is_truthy() {
-            mrb_funcall(
-                vm,
-                Some(results_ref.clone()),
-                "push",
-                std::slice::from_ref(&args[0]),
-            )?;
+            results_ref
+                .array_borrow_mut()?
+                .push(super::collection::yielded_element(args));
         }
         Ok(result)
     });
 
     let this = vm.getself()?;
-    let block = rproc_from_rust_block(vm, wrapping_block)?;
+    let block = mrb_native_proc(vm, wrapping_block)?;
     mrb_funcall_with_block(vm, Some(this.clone()), "each", &[], Some(block))?;
-    vm.pop_fnblock()?;
 
     if let Some(v) = broken.borrow_mut().take() {
         return Ok(v);
