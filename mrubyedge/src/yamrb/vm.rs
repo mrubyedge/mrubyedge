@@ -624,12 +624,10 @@ impl VM {
             return;
         }
         let mut exception = RException::from_error(self, error);
-        if !error.is_control_flow() {
-            if let Some(name) = native_method {
-                let location = Self::frame_location(&self.current_irep, self.pc.get(), Some(name))
-                    .unwrap_or_else(|| format!("(unknown):0:in {name}"));
-                exception.backtrace.insert(0, location);
-            }
+        if let Some(name) = native_method {
+            let location = Self::frame_location(&self.current_irep, self.pc.get(), Some(name))
+                .unwrap_or_else(|| format!("(unknown):0:in {name}"));
+            exception.backtrace.insert(0, location);
         }
         self.pending_exception = Some(Rc::new(exception));
     }

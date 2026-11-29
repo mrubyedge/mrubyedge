@@ -1151,10 +1151,7 @@ pub(crate) fn op_rescue(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     // An ensure block reaches here on the way out of a body that did not raise,
     // and then R[a] holds the nil EXCEPT left behind.
     let is_rescued = match &val.value {
-        RValue::Exception(exc) => {
-            let etype = exc.error_type.borrow();
-            etype.is_a(vm, klass)
-        }
+        RValue::Exception(exc) => super::prelude::class::inherits(&exc.class, &klass),
         _ => false,
     };
     let val = RObject::boolean_rc(is_rescued);
