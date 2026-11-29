@@ -2481,27 +2481,12 @@ pub(crate) fn op_arycat(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let b = a + 1;
     let val1 = vm.get_current_regs_cloned(a)?;
     let val2 = vm.take_current_regs(b)?;
-    match (&val1.value, &val2.value) {
-        (RValue::Array(ary1), RValue::Array(ary2)) => {
-            let mut ary1 = ary1.borrow_mut();
-            let ary2 = ary2.borrow();
-            for item in ary2.iter() {
-                ary1.push(item.clone());
-            }
-        }
-        (RValue::Nil, RValue::Array(ary2)) => {
-            let mut ary1 = Vec::new();
-            let ary2 = ary2.borrow();
-            for item in ary2.iter() {
-                ary1.push(item.clone());
-            }
-            let val = RObject::array(ary1);
-            vm.current_regs()[a].replace(val.to_refcount_assigned());
-        }
-        _ => {
-            unreachable!("arycat supports only array")
-        }
-    };
+    let items = splat(vm, val2)?;
+    if val1.is_nil() {
+        vm.current_regs()[a] = Some(RObject::array(items).to_refcount_assigned());
+    } else {
+        val1.array_borrow_mut()?.extend(items);
+    }
     Ok(())
 }
 
@@ -2534,17 +2519,8 @@ pub(crate) fn op_arypush(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 pub(crate) fn op_arysplat(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let a = operand.as_b()? as usize;
     let val = vm.get_current_regs_cloned(a)?;
-    match &val.value {
-        RValue::Array(_) => {}
-        RValue::Nil => {
-            let ary = RObject::array(Vec::new());
-            vm.current_regs()[a].replace(ary.to_refcount_assigned());
-        }
-        _ => {
-            let ary = RObject::array(vec![val]);
-            vm.current_regs()[a].replace(ary.to_refcount_assigned());
-        }
-    }
+    let items = splat(vm, val)?;
+    vm.current_regs()[a] = Some(RObject::array(items).to_refcount_assigned());
     Ok(())
 }
 
@@ -2559,7 +2535,8 @@ pub(crate) fn op_aref(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
             vm.current_regs()[a as usize].replace(val);
         }
         _ => {
-            unreachable!("aref supports only array")
+            vm.current_regs()[a as usize] =
+                Some(if index == 0 { array } else { RObject::nil_rc() });
         }
     };
     Ok(())
@@ -2567,27 +2544,24 @@ pub(crate) fn op_aref(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 
 pub(crate) fn op_apost(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b, c) = operand.as_bbb()?;
-    if c != 0 {
-        return Err(Error::internal(
-            "apost with 3 operands is not supported yet",
-        ));
-    }
-    let array = vm.get_current_regs_cloned(a as usize)?;
-    let n = b as usize;
-    match &array.value {
-        RValue::Array(ary) => {
-            let mut dest = Vec::new();
-            let ary = ary.borrow();
-            for i in n..ary.len() {
-                dest.push(ary[i].clone());
-            }
-            let newval = RObject::array(dest).to_refcount_assigned();
-            vm.current_regs()[a as usize].replace(newval);
-        }
-        _ => {
-            unreachable!("apost supports only array")
-        }
+    let a = a as usize;
+    let value = vm.get_current_regs_cloned(a)?;
+    let items = match &value.value {
+        RValue::Array(ary) => ary.borrow().clone(),
+        _ => vec![value],
     };
+    let pre = (b as usize).min(items.len());
+    let rest_end = items.len().saturating_sub(c as usize).max(pre);
+    vm.current_regs()[a] =
+        Some(RObject::array(items[pre..rest_end].to_vec()).to_refcount_assigned());
+    for i in 0..c as usize {
+        vm.current_regs()[a + i + 1] = Some(
+            items
+                .get(rest_end + i)
+                .cloned()
+                .unwrap_or_else(RObject::nil_rc),
+        );
+    }
     Ok(())
 }
 
@@ -3132,4 +3106,19 @@ fn insert_register_pairs(
         crate::yamrb::prelude::hash::mrb_hash_set_index(hash.clone(), key, value)?;
     }
     Ok(())
+}
+
+fn splat(vm: &mut VM, value: Rc<RObject>) -> Result<Vec<Rc<RObject>>, Error> {
+    match &value.value {
+        RValue::Array(items) => return Ok(items.borrow().clone()),
+        RValue::Nil => return Ok(Vec::new()),
+        _ => {}
+    }
+    if resolve_method(&value.singleton_or_this_class(vm), "to_a").is_some() {
+        let result = mrb_funcall(vm, Some(value.clone()), "to_a", &[])?;
+        if !result.is_nil() {
+            return result.as_ref().try_into();
+        }
+    }
+    Ok(vec![value])
 }
