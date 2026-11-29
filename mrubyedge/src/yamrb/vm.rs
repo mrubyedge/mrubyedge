@@ -1025,7 +1025,9 @@ impl VM {
         class.update_module_weakref();
 
         let object = RObject::class(class.clone(), self);
-        self.consts.insert(name.to_string(), object.clone());
+        if parent_module.is_none() {
+            self.consts.insert(name.to_string(), object.clone());
+        }
         if let Some(parent) = parent_module {
             parent
                 .consts

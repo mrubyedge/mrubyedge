@@ -2834,36 +2834,42 @@ fn current_namespace(vm: &mut VM) -> Option<Rc<RModule>> {
 
 pub(crate) fn op_class(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
-    let superclass = vm.current_regs()[a as usize + 1].as_ref().cloned();
-    let name = vm.current_irep.syms[b as usize].clone();
-    let superclass = match superclass {
-        Some(superclass) => {
-            if let RValue::Class(klass) = &superclass.value {
-                klass.clone()
-            } else {
-                vm.object_class.clone()
-            }
-        }
-        None => vm.object_class.clone(),
+    let name = vm.current_irep.syms[b as usize].name.clone();
+    let ns = declaration_namespace(vm, a as usize)?;
+    let parent = match vm.current_regs()[a as usize + 1]
+        .as_deref()
+        .map(|v| &v.value)
+    {
+        Some(RValue::Class(c)) => Some(c.clone()),
+        Some(RValue::Nil) | None => None,
+        _ => return Err(Error::TypeMismatch),
     };
-    let parent_module = current_namespace(vm);
-    let name = name.name;
-    let klass = vm.define_class(&name, Some(superclass), parent_module.clone());
-
-    // register constant under parent namespace (if any) or top-level
-    let class_value = RObject::class(klass.clone(), vm);
-    class_value.initialize_or_get_singleton_class_for_class(vm);
-    vm.bump_const_version();
-    if let Some(parent) = parent_module {
-        parent
-            .consts
-            .borrow_mut()
-            .insert(name.clone(), class_value.clone());
+    let obj = if let Some(existing) = super::prelude::module::find_const(vm, &ns, &name, false) {
+        let RValue::Class(c) = &existing.value else {
+            return Err(Error::TypeMismatch);
+        };
+        if let Some(parent) = parent
+            && !c
+                .super_class
+                .as_ref()
+                .is_some_and(|p| Rc::ptr_eq(p, &parent))
+        {
+            return Err(Error::TypeMismatch);
+        }
+        existing
     } else {
-        vm.consts.insert(name.clone(), class_value.clone());
-    }
-
-    vm.current_regs()[a as usize].replace(class_value);
+        let parent = parent.unwrap_or_else(|| vm.object_class.clone());
+        RObject::class_or_module(ns.clone(), vm).check_frozen()?;
+        let namespace = (!Rc::ptr_eq(&ns, &vm.object_class.module)).then_some(ns);
+        let c = vm.define_class(&name, Some(parent.clone()), namespace);
+        let obj = RObject::class(c, vm);
+        obj.initialize_or_get_singleton_class_for_class(vm);
+        vm.bump_const_version();
+        let sup = RObject::class(parent, vm);
+        mrb_funcall(vm, Some(sup), "inherited", std::slice::from_ref(&obj))?;
+        obj
+    };
+    vm.current_regs()[a as usize] = Some(obj);
     Ok(())
 }
 
@@ -3081,5 +3087,15 @@ fn cvar_module(vm: &VM) -> Rc<RModule> {
             .and_then(|o| o.namespace().ok())
             .unwrap_or_else(|| c.module.clone()),
         TargetContext::Module(m) => m.clone(),
+    }
+}
+
+fn declaration_namespace(vm: &mut VM, reg: usize) -> Result<Rc<RModule>, Error> {
+    match vm.current_regs()[reg].clone() {
+        Some(obj) if !obj.is_nil() => obj.namespace(),
+        _ => Ok(match &vm.lexical_scope {
+            TargetContext::Class(c) => c.module.clone(),
+            TargetContext::Module(m) => m.clone(),
+        }),
     }
 }
