@@ -843,19 +843,12 @@ pub(crate) fn op_setconst(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
     let name = vm.current_irep.syms[b as usize].name.clone();
     let val = vm.get_current_regs_cloned(a as usize)?;
-    vm.bump_const_version();
-    match current_namespace(vm) {
-        Some(ns) => {
-            ns.consts.borrow_mut().insert(name, val);
-        }
-        None => {
-            // Top-level constants also live in Object's table (define_class/
-            // define_module mirror there); keep both in sync so reads through
-            // the class of self agree.
-            vm.consts.insert(name.clone(), val.clone());
-            vm.object_class.module.consts.borrow_mut().insert(name, val);
-        }
-    }
+    let module = match &vm.lexical_scope {
+        TargetContext::Class(c) => c.module.clone(),
+        TargetContext::Module(m) => m.clone(),
+    };
+    RObject::class_or_module(module.clone(), vm).check_frozen()?;
+    super::prelude::module::set_const(vm, &module, name, val);
     Ok(())
 }
 
@@ -863,21 +856,18 @@ pub(crate) fn op_getmcnst(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
     let recv = vm.get_current_regs_cloned(a as usize)?;
     let name = vm.current_irep.syms[b as usize].name.clone();
-    let mut module = match &recv.value {
-        RValue::Class(klass) => Some(klass.module.clone()),
-        RValue::Module(module) => Some(module.clone()),
-        _ => None,
+    let module = recv.namespace()?;
+    let value = match super::prelude::module::find_const(vm, &module, &name, true) {
+        Some(value) => value,
+        None => mrb_funcall(
+            vm,
+            Some(recv),
+            "const_missing",
+            &[RObject::symbol(RSym::new(name)).to_refcount_assigned()],
+        )?,
     };
-
-    while let Some(current) = module.clone() {
-        if let Some(val) = current.consts.borrow().get(&name).cloned() {
-            vm.current_regs()[a as usize].replace(val);
-            return Ok(());
-        }
-        module = current.parent.borrow().clone();
-    }
-
-    Err(Error::NameError(name.clone()))
+    vm.current_regs()[a as usize] = Some(value);
+    Ok(())
 }
 
 // Operand layout is value in R[a], module in R[a+1]
@@ -889,18 +879,8 @@ pub(crate) fn op_setmcnst(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let name = vm.current_irep.syms[b as usize].name.clone();
     let module = vm.get_current_regs_cloned(a as usize + 1)?;
     let value = vm.get_current_regs_cloned(a as usize)?;
-    vm.bump_const_version();
-    match &module.value {
-        RValue::Class(klass) => {
-            klass.module.consts.borrow_mut().insert(name, value);
-        }
-        RValue::Module(module) => {
-            module.consts.borrow_mut().insert(name, value);
-        }
-        _ => {
-            return Err(Error::TypeMismatch);
-        }
-    }
+    module.check_frozen()?;
+    super::prelude::module::set_const(vm, &module.namespace()?, name, value);
     Ok(())
 }
 
