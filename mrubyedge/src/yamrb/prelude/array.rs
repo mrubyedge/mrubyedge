@@ -782,7 +782,8 @@ fn mrb_array_unshift(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
 
 // Array#dup: Returns a shallow copy of the array
 // Array#uniq!: Removes duplicate elements from self (destructive)
-fn mrb_array_uniq_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+fn mrb_array_uniq_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let this = vm.getself()?;
     let arr: Vec<Rc<RObject>> = this.as_ref().try_into()?;
 
@@ -801,22 +802,42 @@ fn mrb_array_uniq_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>
 // Array#map!: Invokes the given block once for each element, replacing the element with the value returned by the block (destructive)
 fn mrb_array_map_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
-    let mapped: Vec<Rc<RObject>> = mrb_funcall(vm, Some(this.clone()), "map", args)?
-        .as_ref()
-        .try_into()?;
-
-    *this.array_borrow_mut()? = mapped;
+    this.check_frozen()?;
+    let block = super::collection::iteration_block(vm, args)?;
+    let RValue::Array(items) = &this.value else {
+        return Err(Error::TypeMismatch);
+    };
+    let mut index = 0;
+    loop {
+        let Some(item) = items.borrow().get(index).cloned() else {
+            break;
+        };
+        let mapped = mrb_call_block(vm, block.clone(), None, &[item], 0)?;
+        let mut current = this.array_borrow_mut()?;
+        if index >= current.len() {
+            current.resize(index + 1, RObject::nil_rc());
+        }
+        current[index] = mapped;
+        index += 1;
+    }
     Ok(this)
 }
 
 // Array#select!: Invokes the given block for each element, keeping only elements for which the block returns true (destructive)
 fn mrb_array_select_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let this = vm.getself()?;
     let arr: Vec<Rc<RObject>> = this.as_ref().try_into()?;
 
-    let selected: Vec<Rc<RObject>> = mrb_funcall(vm, Some(this.clone()), "select", args)?
-        .as_ref()
-        .try_into()?;
+    let selected: Vec<Rc<RObject>> = helpers::mrb_funcall_with_block(
+        vm,
+        Some(this.clone()),
+        "select",
+        &[],
+        vm.native_block.clone(),
+    )?
+    .as_ref()
+    .try_into()?;
 
     if selected.len() == arr.len() {
         return Ok(RObject::nil_rc());
@@ -828,12 +849,19 @@ fn mrb_array_select_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
 
 // Array#reject!: Invokes the given block for each element, removing elements for which the block returns true (destructive)
 fn mrb_array_reject_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let this = vm.getself()?;
     let arr: Vec<Rc<RObject>> = this.as_ref().try_into()?;
 
-    let rejected: Vec<Rc<RObject>> = mrb_funcall(vm, Some(this.clone()), "delete_if", args)?
-        .as_ref()
-        .try_into()?;
+    let rejected: Vec<Rc<RObject>> = helpers::mrb_funcall_with_block(
+        vm,
+        Some(this.clone()),
+        "delete_if",
+        &[],
+        vm.native_block.clone(),
+    )?
+    .as_ref()
+    .try_into()?;
 
     if rejected.len() == arr.len() {
         return Ok(RObject::nil_rc());
@@ -844,11 +872,19 @@ fn mrb_array_reject_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
 }
 
 // Array#sort!: Sorts the array in place (destructive)
-fn mrb_array_sort_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+fn mrb_array_sort_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let this = vm.getself()?;
-    let sorted: Vec<Rc<RObject>> = mrb_funcall(vm, Some(this.clone()), "sort", &[])?
-        .as_ref()
-        .try_into()?;
+    this.check_frozen()?;
+    let sorted: Vec<Rc<RObject>> = helpers::mrb_funcall_with_block(
+        vm,
+        Some(this.clone()),
+        "sort",
+        &[],
+        vm.native_block.clone(),
+    )?
+    .as_ref()
+    .try_into()?;
 
     *this.array_borrow_mut()? = sorted;
     Ok(this)
@@ -856,10 +892,17 @@ fn mrb_array_sort_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>
 
 // Array#sort_by!: Sorts the array in place by the result of the block (destructive)
 fn mrb_array_sort_by_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let this = vm.getself()?;
-    let sorted: Vec<Rc<RObject>> = mrb_funcall(vm, Some(this.clone()), "sort_by", args)?
-        .as_ref()
-        .try_into()?;
+    let sorted: Vec<Rc<RObject>> = helpers::mrb_funcall_with_block(
+        vm,
+        Some(this.clone()),
+        "sort_by",
+        &[],
+        vm.native_block.clone(),
+    )?
+    .as_ref()
+    .try_into()?;
 
     *this.array_borrow_mut()? = sorted;
     Ok(this)
