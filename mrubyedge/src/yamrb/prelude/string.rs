@@ -216,6 +216,8 @@ pub(crate) fn initialize_string(vm: &mut VM) {
             Box::new(move |vm, args| slice(vm, args, name)),
         );
     }
+    mrb_define_cmethod(vm, string_class.clone(), "[]=", Box::new(assign));
+    mrb_define_cmethod(vm, string_class.clone(), "bytesplice", Box::new(bytesplice));
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
@@ -363,48 +365,6 @@ fn mrb_string_size(vm: &mut VM, _: &[Value]) -> ResultValue {
         n += 1;
     }
     Ok(RObject::integer_rc(n))
-}
-
-fn mrb_string_slice_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let s: String = this.as_ref().try_into()?;
-    let chars: Vec<char> = s.chars().collect();
-
-    if args.is_empty() {
-        return Err(Error::ArgumentError(
-            "wrong number of arguments".to_string(),
-        ));
-    }
-
-    let index: i64 = args[0].as_ref().try_into()?;
-    let len = chars.len() as i64;
-    let idx = if index < 0 { len + index } else { index };
-
-    if idx < 0 || idx >= len {
-        return Ok(RObject::nil_rc());
-    }
-
-    let (removed, remaining) = if args.len() == 1 {
-        let removed = chars[idx as usize].to_string();
-        let mut remaining_chars = chars.clone();
-        remaining_chars.remove(idx as usize);
-        let remaining: String = remaining_chars.iter().collect();
-        (removed, remaining)
-    } else {
-        let length: i64 = args[1].as_ref().try_into()?;
-        if length < 0 {
-            return Ok(RObject::nil_rc());
-        }
-        let end = (idx + length).min(len);
-        let removed: String = chars[idx as usize..end as usize].iter().collect();
-        let mut remaining_chars = chars.clone();
-        remaining_chars.drain(idx as usize..end as usize);
-        let remaining: String = remaining_chars.iter().collect();
-        (removed, remaining)
-    };
-
-    *this.string_borrow_mut()? = remaining.as_bytes().to_vec();
-    Ok(Rc::new(RObject::string(removed)))
 }
 
 // Returns self with UTF-8 flag set to false (binary encoding).
@@ -957,4 +917,44 @@ fn slice(vm: &mut VM, args: &[Value], name: &str) -> ResultValue {
         this.string_borrow_mut()?.drain(span);
     }
     Ok(result)
+}
+
+fn index_error() -> Error {
+    Error::TaggedError("IndexError".into(), "index out of string".into())
+}
+
+fn assign(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 2, 3)?;
+    let this = vm.getself()?;
+    let replacement = args.last().unwrap();
+    let bytes = data(replacement)?;
+    let span = selection(
+        &data(&this)?,
+        this.string_is_utf8()?,
+        &args[..args.len() - 1],
+        true,
+        true,
+    )?
+    .ok_or_else(index_error)?;
+    this.string_borrow_mut()?.splice(span, bytes);
+    Ok(replacement.clone())
+}
+
+fn bytesplice(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 2, 5)?;
+    let this = vm.getself()?;
+    let range = matches!(args[0].value, RValue::Range(..));
+    let n = if range { 1 } else { 2 };
+    if args.len() <= n {
+        return Err(Error::ArgumentError("missing replacement string".into()));
+    }
+    let span = selection(&data(&this)?, false, &args[..n], false, true)?.ok_or_else(index_error)?;
+    let bytes = data(&args[n])?;
+    let src = match &args[n + 1..] {
+        [] => 0..bytes.len(),
+        tail => selection(&bytes, false, tail, false, true)?.ok_or_else(index_error)?,
+    };
+    this.string_borrow_mut()?
+        .splice(span, bytes[src].iter().copied());
+    Ok(this)
 }
