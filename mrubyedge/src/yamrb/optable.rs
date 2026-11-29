@@ -2336,16 +2336,12 @@ pub(crate) fn op_strcat(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         RValue::String(s, _) => s,
         _ => unreachable!("strcat supports only string"),
     };
-    // Append by memcpy (not per-byte push); `to_s` only runs for operands
-    // that are not already a String or Integer.
+    // String operands already contain their bytes. Other values are
+    // converted through the receiver's current implementation of to_s.
     match &val2.value {
         RValue::String(s2, _) => {
             // Copy out first so a self-append cannot hold two borrows.
             let bytes = s2.borrow().to_vec();
-            s1.borrow_mut().extend_from_slice(&bytes);
-        }
-        RValue::Integer(i) => {
-            let bytes = i.to_string().into_bytes();
             s1.borrow_mut().extend_from_slice(&bytes);
         }
         _ => append_to_string(vm, s1, &val2)?,
@@ -2358,7 +2354,12 @@ fn append_to_string(vm: &mut VM, s1: &RefCell<Vec<u8>>, val2: &Rc<RObject>) -> R
     let s2 = mrb_funcall(vm, Some(val2.clone()), "to_s", &[])?;
     let bytes = match &s2.value {
         RValue::String(s, _) => s.borrow().to_vec(),
-        _ => unreachable!("to_s must return string"),
+        _ => format!(
+            "#<{}:0x{:x}>",
+            val2.get_class(vm).full_name(),
+            val2.object_id.get()
+        )
+        .into_bytes(),
     };
     s1.borrow_mut().extend_from_slice(&bytes);
     Ok(())
