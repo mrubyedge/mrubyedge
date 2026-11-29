@@ -38,15 +38,11 @@ jobs:
           SOURCE_URL: https://github.com/${{ github.repository }}/blob/${{ github.sha }}/mrubyedge/tests/mruby_spec/upstream/t
         run: |
           rm -rf target/mruby-spec-ci
-          set +e
           python3 scripts/mruby_spec_report.py --output target/mruby-spec-ci/report.md \
             --source-url "$SOURCE_URL"
-          result=$?
-          set -e
-          # 1 means compatibility failures; 2 means build/reporting failure.
-          if [ "$result" -gt 1 ]; then
-            exit "$result"
-          fi
+      - name: Add report to workflow summary
+        if: always() && hashFiles('target/mruby-spec-ci/report.md') != ''
+        run: |
           test -s target/mruby-spec-ci/report.md
           cat target/mruby-spec-ci/report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload report and logs

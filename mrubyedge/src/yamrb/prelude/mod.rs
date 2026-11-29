@@ -6,14 +6,18 @@ use super::vm::VM;
 
 pub mod array;
 pub mod class;
+mod collection;
+pub(crate) mod defined;
 pub mod enumerable;
 pub mod exception;
 pub mod falseclass;
 pub mod float;
+pub(crate) mod gc;
 pub mod hash;
 pub mod integer;
 pub mod module;
 pub mod nilclass;
+pub mod numeric;
 pub mod object;
 pub mod proc;
 pub mod range;
@@ -30,15 +34,19 @@ pub mod regexp;
 
 pub fn prelude(vm: &mut VM) {
     object::initialize_object(vm);
-    exception::initialize_exception(vm);
     module::initialize_module(vm);
     class::initialize_class(vm);
+    object::initialize_kernel(vm);
+    exception::initialize_exception(vm);
+    numeric::initialize_numeric(vm);
     integer::initialize_integer(vm);
     nilclass::initialize_nilclass(vm);
     trueclass::initialize_trueclass(vm);
     falseclass::initialize_falseclass(vm);
     symbol::initialize_symbol(vm);
     proc::initialize_proc(vm);
+    gc::initialize(vm);
+    defined::initialize(vm);
     string::initialize_string(vm);
     enumerable::initialize_enumerable(vm);
     array::initialize_array(vm);
@@ -46,6 +54,17 @@ pub fn prelude(vm: &mut VM) {
     range::initialize_range(vm);
     shared_memory::initialize_shared_memory(vm);
     float::initialize_float(vm);
+    // Duplicating a built-in class copies its allocator even though the
+    // duplicate is a sibling of the original in the superclass chain.
+    use super::value::RType;
+    for (name, tt) in [
+        ("Array", RType::Array),
+        ("Hash", RType::Hash),
+        ("String", RType::String),
+        ("Exception", RType::Exception),
+    ] {
+        vm.get_class_by_name(name).instance_type.set(Some(tt));
+    }
     #[cfg(feature = "mruby-random")]
     rand::initialize_rand(vm);
     #[cfg(feature = "mruby-regexp")]

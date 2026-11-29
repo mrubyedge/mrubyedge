@@ -90,14 +90,17 @@ fn redefined_hash_aset_is_respected() {
 
     def test_main
       h = {}
-      r = (h["k"] = 1)
-      [r, h["k"].nil?]
+      assigned = (h["k"] = 1)
+      method_result = h.[]=("k", 1)
+      [assigned, method_result, h["k"].nil?]
     end
     "#;
     let arr = run_vec(code, "hx_aset_redefined");
-    let r: String = arr[0].as_ref().try_into().unwrap();
-    let still_missing: bool = arr[1].as_ref().try_into().unwrap();
-    assert_eq!(r, "set k");
+    let assigned: i64 = arr[0].as_ref().try_into().unwrap();
+    let method_result: String = arr[1].as_ref().try_into().unwrap();
+    let still_missing: bool = arr[2].as_ref().try_into().unwrap();
+    assert_eq!(assigned, 1);
+    assert_eq!(method_result, "set k");
     assert!(still_missing);
 }
 

@@ -37,6 +37,7 @@ fn string_comparison_via_spaceship_test() {
 fn user_defined_spaceship_drives_comparisons_test() {
     let code = r#"
     class Version
+      include Comparable
       def initialize(n)
         @n = n
       end
@@ -65,15 +66,19 @@ fn user_defined_spaceship_drives_comparisons_test() {
 #[test]
 fn incomparable_operands_raise_instead_of_panicking_test() {
     let code = r#"
-    class Empty
+    class Unordered
+      def <=>(other)
+        0
+      end
     end
-    Empty.new < Empty.new
+    Unordered.new < Unordered.new
     "#;
     let binary = mrbc_compile("incomparable", code);
     let mut rite = mrubyedge::rite::load(&binary).unwrap();
     let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
-    assert!(
-        vm.run().is_err(),
-        "comparison without <=> must raise, not panic"
-    );
+    let error = vm.run().unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<mrubyedge::Error>(),
+        Some(mrubyedge::Error::NoMethodError(_))
+    ));
 }
