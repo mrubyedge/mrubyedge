@@ -31,13 +31,6 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
     mrb_define_cmethod(vm, hash_class.clone(), "size", Box::new(mrb_hash_size));
     mrb_define_cmethod(vm, hash_class.clone(), "length", Box::new(mrb_hash_size));
     mrb_define_cmethod(vm, hash_class.clone(), "count", Box::new(mrb_hash_size));
-    mrb_define_cmethod(
-        vm,
-        hash_class.clone(),
-        "inspect",
-        Box::new(mrb_hash_inspect),
-    );
-    mrb_define_cmethod(vm, hash_class.clone(), "to_s", Box::new(mrb_hash_inspect));
 
     let enumerable_module = vm.get_module_by_name("Enumerable");
     mrb_include_module(&hash_class, enumerable_module).expect("failed to include Enumerable");
@@ -122,6 +115,9 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
             Box::new(move |vm, args| compare(vm, args, name)),
         );
     }
+    mrb_define_cmethod(vm, hash_class.clone(), "inspect", Box::new(inspect));
+    mrb_define_cmethod(vm, hash_class.clone(), "to_s", Box::new(inspect));
+    mrb_define_cmethod(vm, hash_class.clone(), "hash", Box::new(hash_code));
 }
 
 pub fn mrb_hash_new(_: &mut VM, _: &[Value]) -> ResultValue {
@@ -149,27 +145,6 @@ pub fn mrb_hash_delete(this: Value, key: Value) -> ResultValue {
         .remove(&key.as_hash_key()?)
         .map(|p| p.1)
         .unwrap_or_else(RObject::nil_rc))
-}
-
-fn mrb_hash_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let hash = match &this.value {
-        RValue::Hash(h) => h,
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#inspect must be called on a hash".to_string(),
-            ));
-        }
-    };
-    let hash = hash.borrow();
-    let mut parts: Vec<String> = Vec::new();
-    for (_, (key, value)) in hash.iter() {
-        let key_inspect: String = mrb_call_inspect(vm, key.clone())?.as_ref().try_into()?;
-        let value_inspect: String = mrb_call_inspect(vm, value.clone())?.as_ref().try_into()?;
-        parts.push(format!("{}=>{}", key_inspect, value_inspect));
-    }
-    let inspect = format!("{{{}}}", parts.join(", "));
-    Ok(Rc::new(RObject::string(inspect)))
 }
 
 #[test]
@@ -644,4 +619,54 @@ fn compare(vm: &mut VM, args: &[Value], method: &'static str) -> ResultValue {
         Ok(true)
     })?;
     Ok(RObject::boolean_rc(eq.unwrap_or(true)))
+}
+
+fn inspect(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(vm.native_args(args).len(), 0, 0)?;
+    let this = vm.getself()?;
+    let h = table(&this)?;
+    let result = nonrecursive(vm, &this, &this, "inspect", |vm| {
+        let version = h.borrow().version;
+        let pairs: Vec<_> = h.borrow().values().cloned().collect();
+        let mut parts = Vec::new();
+        for (k, v) in pairs {
+            let label = if let RValue::Symbol(sym) = &k.value {
+                format!("{}: ", sym.name)
+            } else {
+                let s: String = mrb_funcall(vm, Some(k), "inspect", &[])?
+                    .as_ref()
+                    .try_into()?;
+                format!("{s} => ")
+            };
+            unchanged(h, version)?;
+            let v: String = mrb_funcall(vm, Some(v), "inspect", &[])?
+                .as_ref()
+                .try_into()?;
+            unchanged(h, version)?;
+            parts.push(format!("{label}{v}"));
+        }
+        Ok(format!("{{{}}}", parts.join(", ")))
+    })?;
+    Ok(RObject::string(result.unwrap_or_else(|| "{...}".into())).to_refcount_assigned())
+}
+
+fn hash_code(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(vm.native_args(args).len(), 0, 0)?;
+    let this = vm.getself()?;
+    let h = table(&this)?;
+    let result = nonrecursive(vm, &this, &this, "hash", |vm| {
+        let pairs: Vec<_> = h.borrow().values().cloned().collect();
+        let mut code = 0i64;
+        for (key, val) in pairs {
+            let k: i64 = mrb_funcall(vm, Some(key), "hash", &[])?
+                .as_ref()
+                .try_into()?;
+            let v: i64 = mrb_funcall(vm, Some(val), "hash", &[])?
+                .as_ref()
+                .try_into()?;
+            code ^= k.wrapping_mul(31).wrapping_add(v);
+        }
+        Ok(code)
+    })?;
+    Ok(RObject::integer_rc(result.unwrap_or(0)))
 }
