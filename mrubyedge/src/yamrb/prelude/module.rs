@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use crate::{
     Error,
-    yamrb::{helpers::mrb_define_cmethod, value::*, vm::VM},
+    yamrb::{helpers::{mrb_define_cmethod, mrb_funcall}, value::*, vm::VM},
 };
 
 type Value = Rc<RObject>;
@@ -26,12 +26,10 @@ pub(crate) fn arity(given: usize, min: usize, max: usize) -> Result<(), Error> {
 
 pub(crate) fn initialize_module(vm: &mut VM) {
     let module_class = vm.define_standard_class("Module");
-    mrb_define_cmethod(
-        vm,
-        module_class.clone(),
-        "method_defined?",
-        Box::new(method_defined),
-    );
+    mrb_define_cmethod(vm, module_class.clone(), "const_missing", Box::new(const_missing));
+    mrb_define_cmethod(vm, module_class.clone(), "const_get", Box::new(const_get));
+    mrb_define_cmethod(vm, module_class.clone(), "const_defined?", Box::new(const_defined));
+    mrb_define_cmethod(vm, module_class.clone(), "method_defined?", Box::new(method_defined));
     mrb_define_cmethod(
         vm,
         module_class.clone(),
@@ -121,12 +119,86 @@ fn method_defined(vm: &mut VM, args: &[Value]) -> ResultValue {
     let module = vm.getself()?.namespace()?;
     let name = args[0].intern()?.name;
     let inherit = args.get(1).is_none_or(|v| v.is_truthy());
-    let modules = if inherit {
+    let modules = if inherit { module.chain() } else { vec![module] };
+    Ok(RObject::boolean_rc(modules.iter().any(|m| m.procs.borrow().contains_key(&name))))
+}
+
+pub(crate) fn valid_const(name: &str) -> Result<(), Error> {
+    let mut chars = name.chars();
+    if chars.next().is_some_and(char::is_uppercase)
+        && chars.all(|c| c == '_' || c.is_alphanumeric())
+    {
+        Ok(())
+    } else {
+        Err(Error::NameError(format!("wrong constant name {name}")))
+    }
+}
+
+pub(crate) fn find_const(
+    vm: &VM,
+    module: &Rc<RModule>,
+    name: &str,
+    inherit: bool,
+) -> Option<Value> {
+    let chain = if inherit {
         module.chain()
     } else {
-        vec![module]
+        vec![module.clone()]
     };
-    Ok(RObject::boolean_rc(
-        modules.iter().any(|m| m.procs.borrow().contains_key(&name)),
-    ))
+    chain.into_iter().find_map(|m| {
+        m.getmcnst(name).or_else(|| {
+            if Rc::ptr_eq(&m, &vm.object_class.module) {
+                vm.consts.get(name).cloned()
+            } else {
+                None
+            }
+        })
+    })
+}
+
+fn query_const(vm: &mut VM, args: &[Value], predicate: bool) -> ResultValue {
+    arity(args.len(), 1, 2)?;
+    let path = args[0].intern()?.name;
+    let inherit = args.get(1).is_none_or(|v| v.is_truthy());
+    let mut recv = if path.starts_with("::") {
+        RObject::class(vm.object_class.clone(), vm)
+    } else {
+        vm.getself()?
+    };
+    for component in path.strip_prefix("::").unwrap_or(&path).split("::") {
+        valid_const(component)?;
+        match find_const(vm, &recv.namespace()?, component, inherit) {
+            Some(value) => recv = value,
+            None if predicate => return Ok(RObject::boolean_rc(false)),
+            None => {
+                recv = mrb_funcall(
+                    vm,
+                    Some(recv),
+                    "const_missing",
+                    &[RObject::symbol(RSym::new(component.into())).to_refcount_assigned()],
+                )?
+            }
+        }
+    }
+    Ok(if predicate {
+        RObject::boolean_rc(true)
+    } else {
+        recv
+    })
+}
+
+fn const_defined(vm: &mut VM, args: &[Value]) -> ResultValue {
+    query_const(vm, args, true)
+}
+
+fn const_get(vm: &mut VM, args: &[Value]) -> ResultValue {
+    query_const(vm, args, false)
+}
+
+fn const_missing(_vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 1, 1)?;
+    Err(Error::NameError(format!(
+        "uninitialized constant {}",
+        args[0].intern()?.name
+    )))
 }
