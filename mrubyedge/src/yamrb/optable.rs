@@ -354,13 +354,15 @@ pub(crate) fn consume_expr(
             binary_op(vm, operand, NumericOp::Add)?;
         }
         ADDI => {
-            op_addi(vm, operand)?;
+            let (a, imm) = operand.as_bb()?;
+            immediate_op(vm, a as usize, i64::from(imm), NumericOp::Add)?;
         }
         SUB => {
             binary_op(vm, operand, NumericOp::Sub)?;
         }
         SUBI => {
-            op_subi(vm, operand)?;
+            let (a, imm) = operand.as_bb()?;
+            immediate_op(vm, a as usize, i64::from(imm), NumericOp::Sub)?;
         }
         MUL => {
             binary_op(vm, operand, NumericOp::Mul)?;
@@ -523,10 +525,12 @@ pub(crate) fn consume_expr(
             op_retfalse(vm, operand)?;
         }
         ADDILV => {
-            op_addilv(vm, operand)?;
+            let (a, _, imm) = operand.as_bbb()?;
+            immediate_op(vm, a as usize, i64::from(imm), NumericOp::Add)?;
         }
         SUBILV => {
-            op_subilv(vm, operand)?;
+            let (a, _, imm) = operand.as_bbb()?;
+            immediate_op(vm, a as usize, i64::from(imm), NumericOp::Sub)?;
         }
         _ => {
             unimplemented!("{:?}: Not supported yet", code)
@@ -2213,63 +2217,6 @@ pub(crate) fn op_blkpush(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     vm.current_regs()[a as usize].replace(block);
 
     Ok(())
-}
-
-pub(crate) fn op_addi(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let (a, b) = operand.as_bb()?;
-    let a = a as usize;
-    let receiver = vm.take_current_regs(a)?;
-    let immediate = b as i64;
-    let result = match &receiver.value {
-        RValue::Integer(n) => RObject::integer_rc(*n + immediate).with_assigned_object_id(),
-        RValue::Float(n) => RObject::float(n + immediate as f64).to_refcount_assigned(),
-        _ => mrb_funcall(vm, Some(receiver), "+", &[RObject::integer_rc(immediate)])?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_subi(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let (a, b) = operand.as_bb()?;
-    let a = a as usize;
-    let receiver = vm.take_current_regs(a)?;
-    let immediate = b as i64;
-    let result = match &receiver.value {
-        RValue::Integer(n) => RObject::integer_rc(*n - immediate).with_assigned_object_id(),
-        RValue::Float(n) => RObject::float(n - immediate as f64).to_refcount_assigned(),
-        _ => mrb_funcall(vm, Some(receiver), "-", &[RObject::integer_rc(immediate)])?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-fn math_immediate_to_local(vm: &mut VM, operand: &Fetched, add: bool) -> Result<(), Error> {
-    let (a, b, c) = operand.as_bbb()?;
-    let a = a as usize;
-    let amount = if add { c as i64 } else { -(c as i64) };
-    let value = vm.get_current_regs_cloned(a)?;
-    let result = match &value.value {
-        RValue::Integer(n) => RObject::integer(n + amount).to_refcount_assigned(),
-        RValue::Float(n) => RObject::float(n + amount as f64).to_refcount_assigned(),
-        _ => {
-            // Other receivers are sent the method; the call runs in the window ops.h reserves at R[b].
-            let arg = RObject::integer_rc(c as i64);
-            vm.current_regs_offset += b as usize;
-            let res = mrb_funcall(vm, Some(value), if add { "+" } else { "-" }, &[arg]);
-            vm.current_regs_offset -= b as usize;
-            res?
-        }
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_addilv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    math_immediate_to_local(vm, operand, true)
-}
-
-pub(crate) fn op_subilv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    math_immediate_to_local(vm, operand, false)
 }
 
 /// Compares non-numeric operands by dispatching `<=>`, mirroring the `/`
