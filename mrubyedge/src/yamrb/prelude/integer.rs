@@ -121,6 +121,33 @@ pub(crate) fn initialize_integer(vm: &mut VM) {
         );
     }
     mrb_define_cmethod(vm, integer_class.clone(), "+@", Box::new(mrb_integer_to_i));
+    mrb_define_cmethod(
+        vm,
+        integer_class.clone(),
+        "quo",
+        Box::new(|vm, args| {
+            Ok(numeric::float_value(
+                numeric::as_float(&*vm.getself()?)? / numeric::as_float(arg(args)?)?,
+            ))
+        }),
+    );
+    mrb_define_cmethod(
+        vm,
+        integer_class.clone(),
+        "divmod",
+        Box::new(|vm, args| {
+            let this = vm.getself()?;
+            let other = arg(args)?;
+            if matches!(other.value, RValue::Float(_)) {
+                return super::float::divmod(&this, other);
+            }
+            let lhs = as_integer(&this)?;
+            let rhs = as_integer(other)?;
+            let rem = numeric::integer_mod(lhs, rhs)?;
+            let div = numeric::NumericOp::Div.apply(&this, other)?;
+            Ok(RObject::array(vec![div, RObject::integer_rc(rem)]).to_refcount_assigned())
+        }),
+    );
 }
 
 fn mrb_integer_inspect(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -163,9 +190,12 @@ fn mrb_integer_times(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
 
 fn mrb_integer_mod(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let lhs: i64 = vm.getself()?.as_ref().try_into()?;
-    let rhs: i64 = args[0].as_ref().try_into()?;
-
-    Ok(RObject::integer_rc(lhs % rhs))
+    let rhs = arg(args)?;
+    match rhs.value {
+        RValue::Float(f) => Ok(numeric::float_value(numeric::float_mod(lhs as f64, f)?)),
+        RValue::Integer(i) => Ok(RObject::integer_rc(numeric::integer_mod(lhs, i)?)),
+        _ => Err(Error::TypeMismatch),
+    }
 }
 
 fn mrb_integer_bitref(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -187,24 +217,14 @@ fn mrb_integer_negative(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject
 
 fn mrb_integer_power(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let base: i64 = vm.getself()?.as_ref().try_into()?;
-    let exponent_obj = &args[0];
+    let exponent_obj = arg(args)?;
 
-    match &exponent_obj.as_ref().value {
-        RValue::Integer(exp) => {
-            if *exp >= 0 {
-                // Positive integer exponent
-                let result = base.pow(*exp as u32);
-                Ok(RObject::integer_rc(result))
-            } else {
-                // Negative integer exponent - return float
-                let result = (base as f64).powf(*exp as f64);
-                Ok(Rc::new(RObject::float(result)))
-            }
-        }
+    match &exponent_obj.value {
+        RValue::Integer(exp) => numeric::integer_pow(base, *exp),
         RValue::Float(exp) => {
             // Float exponent - return float
             let result = (base as f64).powf(*exp);
-            Ok(Rc::new(RObject::float(result)))
+            Ok(numeric::float_value(result))
         }
         _ => Err(Error::TypeMismatch),
     }
