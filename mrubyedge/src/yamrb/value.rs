@@ -1637,6 +1637,7 @@ pub struct InlineAttr {
 /// not, because it dispatches `<=>` dynamically and would bypass overrides.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FastOp {
+    Operator(super::prelude::numeric::NumericOp),
     /// `Integer#%`
     IntMod,
     /// `Integer#**`

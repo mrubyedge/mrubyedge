@@ -136,6 +136,60 @@ pub enum NumericOp {
 }
 
 impl NumericOp {
+    pub(crate) fn apply(self, left: &RObject, right: &RObject) -> ResultValue {
+        use NumericOp::*;
+        if let (RValue::Integer(a), RValue::Integer(b)) = (&left.value, &right.value) {
+            match self {
+                Add => return checked_integer(a.checked_add(*b)),
+                Sub => return checked_integer(a.checked_sub(*b)),
+                Mul => return checked_integer(a.checked_mul(*b)),
+                Div => {
+                    if *b == 0 {
+                        return Err(Error::ZeroDivisionError);
+                    }
+                    return checked_integer(a.checked_div(*b).map(|q| {
+                        if a % b != 0 && (*a < 0) != (*b < 0) {
+                            q - 1
+                        } else {
+                            q
+                        }
+                    }));
+                }
+                _ => {}
+            }
+        }
+        match self {
+            Eq => Ok(RObject::boolean_rc(
+                compare(&left.value, &right.value) == Some(Ordering::Equal),
+            )),
+            Lt | Le | Gt | Ge => {
+                if !matches!(right.value, RValue::Integer(_) | RValue::Float(_)) {
+                    return Err(Error::ArgumentError("comparison failed".into()));
+                }
+                let ord = compare(&left.value, &right.value);
+                let answer = match self {
+                    Lt => ord.is_some_and(Ordering::is_lt),
+                    Le => ord.is_some_and(Ordering::is_le),
+                    Gt => ord.is_some_and(Ordering::is_gt),
+                    Ge => ord.is_some_and(Ordering::is_ge),
+                    _ => unreachable!(),
+                };
+                Ok(RObject::boolean_rc(answer))
+            }
+            Add | Sub | Mul | Div => {
+                let a = as_float(left)?;
+                let b = as_float(right)?;
+                Ok(float_value(match self {
+                    Add => a + b,
+                    Sub => a - b,
+                    Mul => a * b,
+                    Div => a / b,
+                    _ => unreachable!(),
+                }))
+            }
+        }
+    }
+
     pub(crate) fn name(self) -> &'static str {
         use NumericOp::*;
         match self {

@@ -1268,6 +1268,7 @@ fn try_fast_op(
     };
 
     let result: Result<Rc<RObject>, Error> = match op {
+        FastOp::Operator(op) => op.apply(recv, vm.current_regs()[a + 1].as_deref()?),
         FastOp::IntMod => {
             let (Some(a), Some(b)) = (recv_i, arg_i) else {
                 return None;
