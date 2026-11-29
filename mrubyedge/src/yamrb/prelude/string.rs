@@ -26,7 +26,6 @@ type StringMethod = fn(&mut VM, &[Value]) -> ResultValue;
 pub(crate) fn initialize_string(vm: &mut VM) {
     let string_class = vm.define_standard_class("String");
 
-    mrb_define_cmethod(vm, string_class.clone(), "[]", Box::new(mrb_string_slice));
     mrb_define_cmethod(
         vm,
         string_class.clone(),
@@ -56,18 +55,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         string_class.clone(),
         "index",
         Box::new(mrb_string_index),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "slice",
-        Box::new(mrb_string_slice),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "slice!",
-        Box::new(mrb_string_slice_self),
     );
     mrb_define_cmethod(
         vm,
@@ -221,6 +208,14 @@ pub(crate) fn initialize_string(vm: &mut VM) {
     mrb_define_cmethod(vm, string_class.clone(), "bytes", Box::new(bytes));
     mrb_define_cmethod(vm, string_class.clone(), "chars", Box::new(chars));
     mrb_define_cmethod(vm, string_class.clone(), "ord", Box::new(ord));
+    for name in ["[]", "slice", "slice!", "byteslice"] {
+        mrb_define_cmethod(
+            vm,
+            string_class.clone(),
+            name,
+            Box::new(move |vm, args| slice(vm, args, name)),
+        );
+    }
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
@@ -368,37 +363,6 @@ fn mrb_string_size(vm: &mut VM, _: &[Value]) -> ResultValue {
         n += 1;
     }
     Ok(RObject::integer_rc(n))
-}
-
-fn mrb_string_slice(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    let chars: Vec<char> = this.chars().collect();
-
-    if args.is_empty() {
-        return Err(Error::ArgumentError(
-            "wrong number of arguments".to_string(),
-        ));
-    }
-
-    let index: i64 = args[0].as_ref().try_into()?;
-    let len = chars.len() as i64;
-    let idx = if index < 0 { len + index } else { index };
-
-    if idx < 0 || idx >= len {
-        return Ok(RObject::nil_rc());
-    }
-
-    if args.len() == 1 {
-        Ok(Rc::new(RObject::string(chars[idx as usize].to_string())))
-    } else {
-        let length: i64 = args[1].as_ref().try_into()?;
-        if length < 0 {
-            return Ok(RObject::nil_rc());
-        }
-        let end = (idx + length).min(len);
-        let result: String = chars[idx as usize..end as usize].iter().collect();
-        Ok(Rc::new(RObject::string(result)))
-    }
 }
 
 fn mrb_string_slice_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -975,4 +939,22 @@ fn selection(
         _ => unreachable!(),
     };
     Ok(Some(offsets[start]..offsets[end]))
+}
+
+fn slice(vm: &mut VM, args: &[Value], name: &str) -> ResultValue {
+    let this = vm.getself()?;
+    let s = data(&this)?;
+    let utf8 = this.string_is_utf8()?;
+    let raw = name == "byteslice";
+    if name == "slice!" {
+        this.check_frozen()?;
+    }
+    let Some(span) = selection(&s, utf8 && !raw, args, !raw, false)? else {
+        return Ok(RObject::nil_rc());
+    };
+    let result = string(s[span.clone()].to_vec(), utf8);
+    if name == "slice!" {
+        this.string_borrow_mut()?.drain(span);
+    }
+    Ok(result)
 }
