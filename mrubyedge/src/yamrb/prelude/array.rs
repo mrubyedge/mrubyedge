@@ -23,7 +23,6 @@ pub(crate) fn initialize_array(vm: &mut VM) {
         "push",
         Box::new(mrb_array_push_self),
     );
-    mrb_define_cmethod(vm, array_class.clone(), "<<", Box::new(mrb_array_push_self));
     mrb_define_cmethod(
         vm,
         array_class.clone(),
@@ -246,6 +245,29 @@ pub(crate) fn initialize_array(vm: &mut VM) {
             mrb_array_get_index(vm.getself()?, args)
         }),
     );
+    mrb_define_cmethod(
+        vm,
+        array_class.clone(),
+        "<<",
+        Box::new(|vm, args| {
+            super::module::arity(vm.native_args(args).len(), 1, 1)?;
+            mrb_array_push_self(vm, args)
+        }),
+    );
+    mrb_define_cmethod(
+        vm,
+        array_class.clone(),
+        "__svalue",
+        Box::new(|vm, args| {
+            super::module::arity(vm.native_args(args).len(), 0, 0)?;
+            let this = vm.getself()?;
+            match &this.value {
+                RValue::Array(values) if values.borrow().len() > 1 => Ok(this),
+                RValue::Array(values) => Ok(super::collection::yielded_element(&values.borrow())),
+                _ => Err(Error::TypeMismatch),
+            }
+        }),
+    );
 }
 
 pub fn mrb_array_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -302,7 +324,7 @@ pub fn mrb_array_new(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
 
 fn mrb_array_push_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
-    mrb_array_push(this, args)
+    mrb_array_push(this, vm.native_args(args))
 }
 
 pub fn mrb_array_push(this: Rc<RObject>, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -381,24 +403,21 @@ pub fn mrb_array_set_index(this: Rc<RObject>, args: &[Rc<RObject>]) -> Result<Rc
 
 fn mrb_array_each(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
-    let block = &args[0];
-    match &this.value {
-        RValue::Array(a) => {
-            let a = a.borrow();
-            for elem in a.iter() {
-                let args = vec![elem.clone()];
-                if let Some(v) = mrb_call_block_breakable(vm, block.clone(), None, &args)? {
-                    return Ok(v);
-                }
-            }
-        }
-        _ => {
-            return Err(Error::RuntimeError(
-                "Array#each must be called on an Array".to_string(),
-            ));
-        }
+    let block = super::collection::iteration_block(vm, args)?;
+    let RValue::Array(array) = &this.value else {
+        return Err(Error::TypeMismatch);
     };
-    Ok(this.clone())
+    let mut i = 0;
+    loop {
+        let Some(item) = array.borrow().get(i).cloned() else {
+            break;
+        };
+        if let Some(v) = mrb_call_block_breakable(vm, block.clone(), None, &[item])? {
+            return Ok(v);
+        }
+        i += 1;
+    }
+    Ok(this)
 }
 
 fn mrb_array_pack(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -558,6 +577,8 @@ fn mrb_array_size(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Err
 
 // Array#+: Returns a new array containing elements from both arrays
 fn mrb_array_add(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let args = vm.native_args(args);
+    super::module::arity(args.len(), 1, 1)?;
     let this: Vec<Rc<RObject>> = vm.getself()?.as_ref().try_into()?;
     let other: Vec<Rc<RObject>> = args[0].as_ref().try_into()?;
     let mut result = this;
@@ -566,7 +587,8 @@ fn mrb_array_add(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error
 }
 
 // Array#clear: Removes all elements from the array (destructive)
-fn mrb_array_clear(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+fn mrb_array_clear(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let this = vm.getself()?;
     this.array_borrow_mut()?.clear();
     Ok(this)
@@ -574,8 +596,10 @@ fn mrb_array_clear(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Er
 
 // Array#delete_at: Deletes the element at the specified index (destructive)
 fn mrb_array_delete_at(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let args = vm.native_args(args);
+    super::module::arity(args.len(), 1, 1)?;
     let this = vm.getself()?;
-    let index: i64 = args[0].as_ref().try_into()?;
+    let index = index_number(&args[0])?;
     let mut arr = this.array_borrow_mut()?;
     let len = arr.len() as i64;
     let idx = if index < 0 { len + index } else { index };
@@ -589,9 +613,13 @@ fn mrb_array_delete_at(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>,
 }
 
 // Array#empty?: Returns true if the array contains no elements
-fn mrb_array_empty(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: Vec<Rc<RObject>> = vm.getself()?.as_ref().try_into()?;
-    Ok(RObject::boolean_rc(this.is_empty()))
+fn mrb_array_empty(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
+    let this = vm.getself()?;
+    let RValue::Array(items) = &this.value else {
+        return Err(Error::TypeMismatch);
+    };
+    Ok(RObject::boolean_rc(items.borrow().is_empty()))
 }
 
 // Array#include?: Returns true if the array contains the given object
