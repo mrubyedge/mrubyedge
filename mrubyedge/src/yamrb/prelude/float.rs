@@ -9,7 +9,8 @@ use crate::yamrb::{
 };
 
 pub(crate) fn initialize_float(vm: &mut VM) {
-    let float_class = vm.define_standard_class("Float");
+    let float_class =
+        vm.define_standard_class_with_superclass("Float", vm.get_class_by_name("Numeric"));
     mrb_define_cmethod(vm, float_class.clone(), "to_i", Box::new(mrb_float_to_i));
     mrb_define_cmethod(vm, float_class.clone(), "to_f", Box::new(mrb_float_to_f));
     mrb_define_cmethod(vm, float_class.clone(), "+", Box::new(mrb_float_add));

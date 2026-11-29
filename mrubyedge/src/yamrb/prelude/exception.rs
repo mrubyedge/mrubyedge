@@ -6,40 +6,40 @@ use crate::{
 };
 
 pub(crate) fn initialize_exception(vm: &mut VM) {
-    let exp_class: Rc<RClass> = vm.define_standard_class("Exception");
-    let _ = vm.define_standard_class_with_superclass("InternalError", exp_class.clone());
-
-    // fill in ruby's standard exceptions:
-    let std_exp_class: Rc<RClass> =
-        vm.define_standard_class_with_superclass("StandardError", exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("RuntimeError", std_exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("TypeError", std_exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("ArgumentError", std_exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("LocalJumpError", std_exp_class.clone());
-    vm.define_standard_class_with_superclass("IndexError", std_exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("RangeError", std_exp_class.clone());
-    let _ =
-        vm.define_standard_class_with_superclass("NoMatchingPatternError", std_exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("ZeroDivisionError", std_exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("NoMemoryError", exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("ScriptError", exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("LoadError", exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("NotImplementedError", std_exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("SyntaxError", exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("SecurityError", std_exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("SignalException", exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("Interrupt", exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("SystemExit", exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("SystemStackError", exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("SystemCallError", std_exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("NoMethodError", std_exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("NameError", std_exp_class.clone());
-
-    // Dummy class for 'break' control flow
-    let _ = vm.define_standard_class("_Break");
-    let _ = vm.define_standard_class("_BlockReturn");
-    let _ = vm.define_standard_class("_UnwindJump");
-
+    let exp_class = vm.define_standard_class("Exception");
+    for (name, parent) in [
+        ("InternalError", "Exception"),
+        ("StandardError", "Exception"),
+        ("RuntimeError", "StandardError"),
+        ("FrozenError", "RuntimeError"),
+        ("TypeError", "StandardError"),
+        ("ArgumentError", "StandardError"),
+        ("LocalJumpError", "StandardError"),
+        ("RangeError", "StandardError"),
+        ("RegexpError", "StandardError"),
+        ("IndexError", "StandardError"),
+        ("KeyError", "IndexError"),
+        ("NoMatchingPatternError", "StandardError"),
+        ("ZeroDivisionError", "StandardError"),
+        ("NoMemoryError", "Exception"),
+        ("ScriptError", "Exception"),
+        ("LoadError", "ScriptError"),
+        ("NotImplementedError", "ScriptError"),
+        ("SyntaxError", "ScriptError"),
+        ("SecurityError", "Exception"),
+        ("SignalException", "Exception"),
+        ("Interrupt", "SignalException"),
+        ("SystemExit", "Exception"),
+        ("SystemStackError", "Exception"),
+        ("SystemCallError", "StandardError"),
+        ("NameError", "StandardError"),
+        ("NoMethodError", "NameError"),
+    ] {
+        vm.define_standard_class_with_superclass(name, vm.get_class_by_name(parent));
+    }
+    for name in ["_Break", "_BlockReturn", "_UnwindJump"] {
+        vm.define_standard_class(name);
+    }
     mrb_define_cmethod(
         vm,
         exp_class.clone(),

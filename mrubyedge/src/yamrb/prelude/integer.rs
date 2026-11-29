@@ -7,7 +7,8 @@ use crate::yamrb::value::{FastOp, RValue};
 use crate::yamrb::{helpers::mrb_call_block_breakable, value::RObject, vm::VM};
 
 pub(crate) fn initialize_integer(vm: &mut VM) {
-    let integer_class = vm.define_standard_class("Integer");
+    let integer_class =
+        vm.define_standard_class_with_superclass("Integer", vm.get_class_by_name("Numeric"));
 
     mrb_define_cmethod(
         vm,
