@@ -279,7 +279,40 @@ fn trace_cycles(values: &[Rc<RObject>]) -> Option<()> {
         .enumerate()
         .map(|(i, value)| (Rc::as_ptr(value), i))
         .collect();
-    let mut references: Vec<_> = values.iter().map(Rc::strong_count).collect();
+    let mut environments = Vec::new();
+    let mut env_indices = RHashMap::default();
+    for value in values {
+        if let RValue::Proc(proc) = &value.value {
+            let mut next = proc.environ.as_ref();
+            while let Some(env) = next {
+                let position = values.len() + environments.len();
+                if env_indices.contains_key(&Rc::as_ptr(env)) {
+                    break;
+                }
+                env_indices.insert(Rc::as_ptr(env), position);
+                environments.push(env.clone());
+                next = env.upper.as_ref();
+            }
+        }
+    }
+    let slot_start = values.len() + environments.len();
+    let mut slots = Vec::new();
+    let mut slot_indices = RHashMap::default();
+    for env in &environments {
+        slot_indices
+            .entry(Rc::as_ptr(&env.special))
+            .or_insert_with(|| {
+                let index = slot_start + slots.len();
+                slots.push(env.special.clone());
+                index
+            });
+    }
+    let mut references: Vec<_> = values
+        .iter()
+        .map(Rc::strong_count)
+        .chain(environments.iter().map(Rc::strong_count))
+        .chain(slots.iter().map(Rc::strong_count))
+        .collect();
     let mut outgoing = vec![Vec::new(); references.len()];
     let mut edge = |from: usize, to: usize| {
         outgoing[from].push(to);
@@ -292,8 +325,45 @@ fn trace_cycles(values: &[Rc<RObject>]) -> Option<()> {
                 edge(i, j);
             }
         })?;
+        if let RValue::Proc(proc) = &value.value
+            && let Some(env) = &proc.environ
+        {
+            edge(i, env_indices[&Rc::as_ptr(env)]);
+        }
     }
+    for (i, env) in environments.iter().enumerate() {
+        let from = values.len() + i;
+        if let Some(upper) = &env.upper {
+            edge(from, env_indices[&Rc::as_ptr(upper)]);
+        }
+        edge(from, slot_indices[&Rc::as_ptr(&env.special)]);
+        if let Some(locals) = env.captured.try_borrow_mut().ok()?.as_ref() {
+            for value in locals.iter().flatten() {
+                if let Some(&to) = indices.get(&Rc::as_ptr(value)) {
+                    edge(from, to);
+                }
+            }
+        }
+    }
+    for (i, slot) in slots.iter().enumerate() {
+        if let Some(value) = slot.try_borrow_mut().ok()?.as_ref()
+            && let Some(&to) = indices.get(&Rc::as_ptr(value))
+        {
+            edge(slot_start + i, to);
+        }
+    }
+
     let live = reachable(&references, &outgoing);
+    for (i, env) in environments.iter().enumerate() {
+        if !live[values.len() + i] {
+            env.captured.borrow_mut().take();
+        }
+    }
+    for (i, slot) in slots.iter().enumerate() {
+        if !live[slot_start + i] {
+            slot.borrow_mut().take();
+        }
+    }
     for (i, value) in values.iter().enumerate() {
         if live[i] {
             continue;
