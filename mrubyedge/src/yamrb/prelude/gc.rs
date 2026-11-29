@@ -149,4 +149,53 @@ pub(crate) fn initialize(vm: &mut VM) {
             Ok(RObject::hash(hash).to_refcount_assigned())
         }),
     );
+    type Ratio = fn(&Heap) -> &Cell<i32>;
+    for (name, get, min) in [
+        ("interval_ratio", (|h| &h.interval_ratio) as Ratio, 1),
+        ("step_ratio", (|h| &h.step_ratio) as Ratio, 1),
+        ("step_limit", (|h| &h.step_limit) as Ratio, 0),
+        ("malloc_threshold", (|h| &h.malloc_threshold) as Ratio, 0),
+    ] {
+        mrb_define_singleton_cmethod(
+            vm,
+            object.clone(),
+            name,
+            Box::new(move |vm, _| Ok(RObject::integer_rc(i64::from(get(&vm.heap).get())))),
+        );
+        mrb_define_singleton_cmethod(
+            vm,
+            object.clone(),
+            &format!("{name}="),
+            Box::new(move |vm, args| {
+                let [arg] = vm.native_args(args) else {
+                    return Err(Error::ArgumentError("expected one integer".into()));
+                };
+                let n = i64::try_from(arg.as_ref())?;
+                let n = i32::try_from(n)
+                    .ok()
+                    .filter(|n| *n >= min)
+                    .ok_or_else(|| Error::ArgumentError(format!("invalid {name}")))?;
+                get(&vm.heap).set(n);
+                Ok(arg.clone())
+            }),
+        );
+    }
+    mrb_define_singleton_cmethod(
+        vm,
+        object.clone(),
+        "generational_mode",
+        Box::new(|vm, _| Ok(RObject::boolean_rc(vm.heap.generational.get()))),
+    );
+    mrb_define_singleton_cmethod(
+        vm,
+        object,
+        "generational_mode=",
+        Box::new(|vm, args| {
+            let [arg] = vm.native_args(args) else {
+                return Err(Error::ArgumentError("expected one argument".into()));
+            };
+            vm.heap.generational.set(arg.is_truthy());
+            Ok(RObject::boolean_rc(arg.is_truthy()))
+        }),
+    );
 }
