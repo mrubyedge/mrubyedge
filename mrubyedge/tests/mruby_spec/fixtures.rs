@@ -3,6 +3,7 @@ use mrubyedge::{
     yamrb::{value::RFn, vm::VM},
 };
 
+mod array;
 mod env;
 mod exception;
 mod kernel;
@@ -28,5 +29,6 @@ pub(super) fn install(vm: &mut VM) {
     env::install(vm);
     kernel::install(vm);
     exception::install(vm);
+    array::install(vm);
     vformat::install(vm);
 }
