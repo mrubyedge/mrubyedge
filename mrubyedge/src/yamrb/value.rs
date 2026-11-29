@@ -4,7 +4,6 @@ use std::rc::Weak;
 use std::{cell::RefCell, fmt::Debug, rc::Rc};
 
 use crate::Error;
-use crate::yamrb::helpers::mrb_call_inspect;
 
 use super::shared_memory::SharedMemory;
 use super::vm::{ENV, IREP, VM};

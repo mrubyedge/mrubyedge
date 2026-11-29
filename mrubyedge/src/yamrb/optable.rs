@@ -5,11 +5,8 @@ use std::rc::Rc;
 
 use crate::Error;
 use crate::rite::insn::{Fetched, OpCode};
-use crate::yamrb::helpers::mrb_call_inspect;
 
-use super::prelude::hash::mrb_hash_delete;
 use super::prelude::numeric::{self, NumericOp};
-use super::prelude::object::mrb_object_is_equal;
 use super::value::RHashMap;
 use super::{helpers::mrb_funcall, value::*, vm::*};
 
@@ -743,22 +740,6 @@ pub(crate) fn op_setcv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let value = vm.get_current_regs_cloned(a as usize)?;
     cvar_set(vm, &name, value)?;
     Ok(())
-}
-
-/// Class context for cvar resolution: the class whose body runs (self is a
-/// Class) or the runtime class of self inside an instance method.
-fn class_context(vm: &mut VM) -> Result<Rc<RClass>, Error> {
-    let obj = vm.current_regs()[0]
-        .clone()
-        .ok_or_else(|| Error::internal("self is not assigned"))?;
-    match &obj.value {
-        RValue::Class(klass) => Ok(klass.clone()),
-        // Quirk (documented): module-level cvars are unsupported — the module
-        // wrapper is recreated on each RObject::module() call, so there is no
-        // stable table to persist into.
-        RValue::Module(_) => Err(Error::TypeMismatch),
-        _ => Ok(obj.get_class(vm)),
-    }
 }
 
 pub(crate) fn cvar_lookup(vm: &mut VM, name: &str) -> Result<Rc<RObject>, Error> {
@@ -2527,17 +2508,6 @@ pub(crate) fn op_oclass(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let val = RObject::class(vm.object_class.clone(), vm);
     vm.current_regs()[a].replace(val);
     Ok(())
-}
-
-fn current_namespace(vm: &mut VM) -> Option<Rc<RModule>> {
-    match vm.current_regs()[0].as_ref() {
-        Some(obj) => match &obj.value {
-            RValue::Class(klass) => Some(klass.module.clone()),
-            RValue::Module(module) => Some(module.clone()),
-            _ => None,
-        },
-        None => None,
-    }
 }
 
 pub(crate) fn op_class(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
