@@ -1760,6 +1760,8 @@ pub struct RException {
     pub message: RefCell<String>,
     pub(crate) has_message: Cell<bool>,
     pub(crate) raised_trace: RefCell<Option<Vec<String>>>,
+    pub name: RefCell<Option<Rc<RObject>>>,
+    pub args: RefCell<Option<Rc<RObject>>>,
     pub backtrace: Vec<String>,
 }
 
@@ -1817,6 +1819,13 @@ impl RException {
                 }
                 _ => e.message(),
             }),
+            name: RefCell::new(match e {
+                Error::NameError(s) => {
+                    Some(RObject::symbol(RSym::new(s.clone())).to_refcount_assigned())
+                }
+                _ => None,
+            }),
+            args: RefCell::new(None),
             backtrace: if e.is_control_flow() {
                 Vec::new()
             } else {

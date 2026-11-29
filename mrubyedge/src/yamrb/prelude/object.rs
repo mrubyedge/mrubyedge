@@ -725,6 +725,12 @@ fn mrb_object_method_missing(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<ROb
         vm.getself()?.get_class(vm).full_name()
     ));
     vm.prepare_exception(&err, Some("method_missing"));
+    if let Some(e) = &vm.pending_exception {
+        e.name.replace(Some(args[0].clone()));
+        e.args.replace(Some(
+            RObject::array(args[1..].to_vec()).to_refcount_assigned(),
+        ));
+    }
     Err(err)
 }
 

@@ -89,6 +89,24 @@ pub(crate) fn initialize_exception(vm: &mut VM) {
     for name in ["message", "to_s"] {
         mrb_define_cmethod(vm, exception.clone(), name, Box::new(mrb_exception_message));
     }
+    mrb_define_cmethod(
+        vm,
+        vm.get_class_by_name("NameError"),
+        "name",
+        Box::new(|vm, _| {
+            let e = get(vm)?;
+            Ok(e.name.borrow().clone().unwrap_or_else(RObject::nil_rc))
+        }),
+    );
+    mrb_define_cmethod(
+        vm,
+        vm.get_class_by_name("NoMethodError"),
+        "args",
+        Box::new(|vm, _| {
+            let e = get(vm)?;
+            Ok(e.args.borrow().clone().unwrap_or_else(RObject::nil_rc))
+        }),
+    );
 }
 
 pub(crate) fn allocate(class: Rc<RClass>) -> RObject {
@@ -99,6 +117,8 @@ pub(crate) fn allocate(class: Rc<RClass>) -> RObject {
         message: RefCell::new(name),
         has_message: Cell::new(false),
         raised_trace: RefCell::new(None),
+        name: RefCell::new(None),
+        args: RefCell::new(None),
         backtrace: Vec::new(),
     }))
 }
@@ -120,6 +140,8 @@ fn initialize(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     e.error_type.replace(Error::TaggedError(name, msg.clone()));
     e.has_message.set(args.first().is_some_and(|v| !v.is_nil()));
     e.message.replace(msg);
+    e.name.replace(args.get(1).cloned());
+    e.args.replace(args.get(2).cloned());
     vm.getself()
 }
 fn exception_with_message(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
