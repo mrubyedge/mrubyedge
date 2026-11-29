@@ -2985,30 +2985,17 @@ pub(crate) fn op_def(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         )),
     }?;
 
-    // Then, define it on the receiver
-    let target_ref = target.as_ref();
-    match &target_ref.value {
-        RValue::Class(klass) => {
-            let mut procs = klass.procs.borrow_mut();
-            procs.insert(sym.name.clone(), method);
-        }
-        RValue::Module(module) => {
-            let mut procs = module.procs.borrow_mut();
-            procs.insert(sym.name.clone(), method);
-        }
-        _ => {
-            let robject = target.clone();
-            let current_class = robject.get_class(vm);
-            let sclass = if current_class.is_singleton {
-                current_class
-            } else {
-                robject.initialize_or_get_singleton_class(vm)
-            };
-            let mut procs = sclass.procs.borrow_mut();
-            procs.insert(sym.name.clone(), method);
-        }
-    }
-    vm.bump_method_version();
+    let module = match target.namespace() {
+        Ok(m) => m,
+        Err(_) => target.initialize_or_get_singleton_class(vm).module.clone(),
+    };
+    super::prelude::module::install_method(
+        vm,
+        &module,
+        &sym.name,
+        method,
+        vm.default_visibility.get(),
+    )?;
     vm.current_regs()[a as usize].replace(RObject::symbol(sym).to_refcount_assigned());
     Ok(())
 }

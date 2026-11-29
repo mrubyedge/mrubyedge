@@ -348,3 +348,56 @@ pub(crate) fn scope(module: &Rc<RModule>) -> TargetContext {
         None => TargetContext::Module(module.clone()),
     }
 }
+
+pub(crate) fn install_method(
+    vm: &mut VM,
+    target: &Rc<RModule>,
+    name: &str,
+    method: RProc,
+    visibility: Visibility,
+) -> Result<(), Error> {
+    let recv = RObject::class_or_module(target.clone(), vm);
+    recv.check_frozen()?;
+    let vis = if visibility == Visibility::ModuleFunction {
+        let obj = RObject::class_or_module(target.clone(), vm);
+        obj.initialize_or_get_singleton_class_for_class(vm)
+            .procs
+            .borrow_mut()
+            .insert(name.to_owned(), method.clone());
+        Visibility::Private
+    } else if matches!(name, "initialize" | "initialize_copy") {
+        Visibility::Private
+    } else {
+        visibility
+    };
+    target.undefined.borrow_mut().remove(name);
+    target.visibility.borrow_mut().insert(name.to_owned(), vis);
+    target.procs.borrow_mut().insert(name.to_owned(), method);
+    vm.bump_method_version();
+    let attached = target
+        .underlying
+        .borrow()
+        .as_ref()
+        .and_then(|w| w.upgrade())
+        .and_then(|c| c.attached.borrow().as_ref().and_then(|w| w.upgrade()));
+    let (hook, receiver) = attached.map_or(("method_added", recv), |obj| {
+        ("singleton_method_added", obj)
+    });
+    if resolve_method(&receiver.singleton_or_this_class(vm), hook).is_some() {
+        mrb_funcall(
+            vm,
+            Some(receiver),
+            hook,
+            &[RObject::symbol(RSym::new(name.into())).to_refcount_assigned()],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn body_visibility(vm: &VM, target: &Rc<RModule>) -> Visibility {
+    if Rc::ptr_eq(target, &current_module(vm)) {
+        vm.default_visibility.get()
+    } else {
+        Visibility::Public
+    }
+}
