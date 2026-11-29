@@ -1,3 +1,7 @@
+use super::numeric;
+use super::numeric::arg;
+use super::numeric::as_integer;
+use super::numeric::checked_integer;
 use std::rc::Rc;
 
 use crate::Error;
@@ -22,8 +26,6 @@ pub(crate) fn initialize_integer(vm: &mut VM) {
         "-@",
         Box::new(mrb_integer_negative),
     );
-    mrb_define_cmethod(vm, integer_class.clone(), "+", Box::new(mrb_integer_add));
-    mrb_define_cmethod(vm, integer_class.clone(), "-", Box::new(mrb_integer_sub));
     mrb_define_cmethod_fast(
         vm,
         integer_class.clone(),
@@ -92,6 +94,15 @@ pub(crate) fn initialize_integer(vm: &mut VM) {
         "clamp",
         Box::new(mrb_integer_clamp),
     );
+    numeric::define_operators(vm, &integer_class);
+    for name in ["round", "ceil", "floor", "truncate"] {
+        mrb_define_cmethod(
+            vm,
+            integer_class.clone(),
+            name,
+            Box::new(move |vm, args| round_integer(vm, args, name)),
+        );
+    }
 }
 
 fn mrb_integer_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -133,28 +144,6 @@ fn mrb_integer_bitref(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
 fn mrb_integer_negative(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: i64 = vm.getself()?.as_ref().try_into()?;
     Ok(RObject::integer_rc(-this))
-}
-
-fn mrb_integer_add(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let lhs: i64 = vm.getself()?.as_ref().try_into()?;
-    let rhs_obj = &args[0];
-
-    match &rhs_obj.as_ref().value {
-        RValue::Integer(rhs) => Ok(RObject::integer_rc(lhs + rhs)),
-        RValue::Float(rhs) => Ok(Rc::new(RObject::float(lhs as f64 + rhs))),
-        _ => Err(Error::TypeMismatch),
-    }
-}
-
-fn mrb_integer_sub(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let lhs: i64 = vm.getself()?.as_ref().try_into()?;
-    let rhs_obj = &args[0];
-
-    match &rhs_obj.as_ref().value {
-        RValue::Integer(rhs) => Ok(RObject::integer_rc(lhs - rhs)),
-        RValue::Float(rhs) => Ok(Rc::new(RObject::float(lhs as f64 - rhs))),
-        _ => Err(Error::TypeMismatch),
-    }
 }
 
 fn mrb_integer_power(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -281,4 +270,28 @@ fn mrb_integer_clamp(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
     };
 
     Ok(RObject::integer_rc(result))
+}
+
+fn round_integer(vm: &mut VM, args: &[Rc<RObject>], mode: &str) -> Result<Rc<RObject>, Error> {
+    let value = vm.getself()?;
+    let precision = match args {
+        [] => 0,
+        [digits] => as_integer(digits)?,
+        _ => return Err(Error::ArgumentError("expected 0..1 arguments".into())),
+    };
+    if precision >= 0 {
+        return Ok(value);
+    }
+    let n = i128::from(as_integer(&value)?);
+    // A scale larger than 10^20 exceeds twice the magnitude of every i64.
+    let scale = 10_i128.pow(precision.unsigned_abs().min(20) as u32);
+    let r = n % scale;
+    let q = n / scale;
+    let q = match mode {
+        "ceil" if r > 0 => q + 1,
+        "floor" if r < 0 => q - 1,
+        "round" if r.abs() * 2 >= scale => q + r.signum(),
+        _ => q,
+    };
+    checked_integer(i64::try_from(q * scale).ok())
 }
