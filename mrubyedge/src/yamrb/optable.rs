@@ -371,7 +371,7 @@ pub(crate) fn consume_expr(
             binary_op(vm, operand, NumericOp::Div)?;
         }
         EQ => {
-            op_eq(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Eq)?;
         }
         LT => {
             op_lt(vm, operand)?;
@@ -2272,16 +2272,6 @@ pub(crate) fn op_le(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         (RValue::Float(n1), RValue::Integer(n2)) => RObject::boolean_rc(*n1 <= (*n2 as f64)),
         _ => compare_via_spaceship(vm, val1.clone(), val2.clone(), "<=")?,
     };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_eq(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let lhs = vm.take_current_regs(a)?;
-    let rhs = vm.get_current_regs_cloned(b)?;
-    let result = mrb_object_is_equal(vm, lhs, rhs);
     vm.current_regs()[a].replace(result);
     Ok(())
 }
