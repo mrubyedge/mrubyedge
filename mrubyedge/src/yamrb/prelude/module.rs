@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use crate::{
     Error,
-    yamrb::{helpers::{mrb_define_cmethod, mrb_funcall}, value::*, vm::{VM, TargetContext}},
+    yamrb::{helpers::{mrb_call_block_under, mrb_define_cmethod, mrb_funcall}, value::*, vm::{VM, TargetContext}},
 };
 
 type Value = Rc<RObject>;
@@ -26,6 +26,9 @@ pub(crate) fn arity(given: usize, min: usize, max: usize) -> Result<(), Error> {
 
 pub(crate) fn initialize_module(vm: &mut VM) {
     let module_class = vm.define_standard_class("Module");
+    mrb_define_cmethod(vm, module_class.clone(), "define_method", Box::new(define_method));
+    mrb_define_cmethod(vm, module_class.clone(), "module_eval", Box::new(module_eval));
+    mrb_define_cmethod(vm, module_class.clone(), "class_eval", Box::new(module_eval));
     mrb_define_cmethod(vm, module_class.clone(), "remove_method", Box::new(remove_method));
     mrb_define_cmethod(vm, module_class.clone(), "undef_method", Box::new(undef_method));
     mrb_define_cmethod(vm, module_class.clone(), "alias_method", Box::new(alias_method));
@@ -454,4 +457,47 @@ fn remove_method(vm: &mut VM, args: &[Value]) -> ResultValue {
         vm.bump_method_version();
     }
     Ok(recv)
+}
+
+fn module_eval(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let recv = vm.getself()?;
+    let block = vm
+        .native_block
+        .clone()
+        .or_else(|| {
+            args.last()
+                .filter(|v| matches!(v.value, RValue::Proc(_)))
+                .cloned()
+        })
+        .ok_or_else(|| Error::ArgumentError("no block given".into()))?;
+    mrb_call_block_under(
+        vm,
+        block,
+        recv.clone(),
+        std::slice::from_ref(&recv),
+        scope(&recv.namespace()?),
+    )
+}
+
+fn define_method(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 2, 2)?;
+    let recv = vm.getself()?;
+    recv.check_frozen()?;
+    let module = recv.namespace()?;
+    let name = args[0].intern()?;
+    let RValue::Proc(proc) = &args[1].value else {
+        return Err(Error::TypeMismatch);
+    };
+    let mut method = proc.clone();
+    method.sym_id = Some(name.clone());
+    method.definition_target = Some(scope(&module));
+    method.visibility_scope = None;
+    install_method(
+        vm,
+        &module,
+        &name.name,
+        method,
+        body_visibility(vm, &module),
+    )?;
+    Ok(RObject::symbol(name).to_refcount_assigned())
 }

@@ -1661,7 +1661,7 @@ fn unshift_method_name(vm: &mut VM, method_id: &RSym, a: usize, total_args: usiz
     vm.current_regs()[a + 1].replace(method_name);
 }
 
-fn kwarg_op_enter(vm: &mut VM, rest_pos: usize) {
+pub(crate) fn kwarg_op_enter(vm: &mut VM, rest_pos: usize) {
     let kwrest_reg = Cell::new(rest_pos);
     let current_arg = if let Some(args) = vm.kargs.borrow_mut().take() {
         let upper = vm.current_kargs.borrow_mut().take();
@@ -1680,7 +1680,7 @@ fn kwarg_op_enter(vm: &mut VM, rest_pos: usize) {
     vm.current_kargs.borrow_mut().replace(Rc::new(current_arg));
 }
 
-fn kwarg_op_return(vm: &mut VM) {
+pub(crate) fn kwarg_op_return(vm: &mut VM) {
     let old_kargs = vm.current_kargs.borrow_mut().take();
     if let Some(upper) = old_kargs.as_ref().and_then(|kargs| kargs.upper.clone()) {
         vm.current_kargs.borrow_mut().replace(upper);

@@ -3,7 +3,7 @@ use std::rc::Rc;
 use crate::{Error, yamrb::vm::Breadcrumb};
 
 use super::{
-    optable::push_callinfo,
+    optable::{kwarg_op_enter, kwarg_op_return, push_callinfo},
     value::{
         AsModule, FastOp, InlineAttr, RClass, RFn, RModule, RObject, RProc, RSym, RValue,
         resolve_method,
@@ -157,10 +157,15 @@ pub(crate) fn invoke_block(
     return_register: usize,
     target: Option<TargetContext>,
 ) -> Result<Rc<RObject>, Error> {
-    let block = match &block.value {
+    let mut block = match &block.value {
         RValue::Proc(p) => p.clone(),
-        _ => panic!("Not a block"),
+        _ => return Err(Error::TypeMismatch),
     };
+    let old_visibility = vm.default_visibility.clone();
+    if let Some(target) = target {
+        block.definition_target = Some(target);
+        block.visibility_scope = Some(Rc::default());
+    }
     let recv = match recv {
         Some(r) => r,
         None => block
@@ -178,6 +183,17 @@ pub(crate) fn invoke_block(
     vm.current_breadcrumb.replace(new_breadcrumb);
     let res = if block.is_rb_func {
         call_block(vm, block, recv, args, passed_block, None, return_register)
+    } else if let Some(callback) = block.native_callback {
+        let mut native_args = args.to_vec();
+        if let Some(explicit) = &passed_block {
+            native_args.push(explicit.clone());
+        }
+        let previous_self = vm.current_regs()[0].replace(recv);
+        kwarg_op_enter(vm, 0);
+        let result = vm.invoke_native(&callback.0, &native_args, passed_block);
+        kwarg_op_return(vm);
+        vm.current_regs()[0] = previous_self;
+        result
     } else if block.is_fnblock {
         let func = vm.pop_fnblock()?;
         let res = func(vm, args);
@@ -192,6 +208,7 @@ pub(crate) fn invoke_block(
     if let Some(upper) = &cur.as_ref().upper {
         vm.current_breadcrumb.replace(upper.clone());
     }
+    vm.default_visibility = old_visibility;
     res
 }
 
@@ -525,4 +542,14 @@ pub fn mrb_native_proc(vm: &mut VM, callback: RFn) -> Result<Rc<RObject>, Error>
         ..RProc::default()
     };
     Ok(RObject::proc(proc).to_refcount_assigned())
+}
+
+pub(crate) fn mrb_call_block_under(
+    vm: &mut VM,
+    block: Rc<RObject>,
+    recv: Rc<RObject>,
+    args: &[Rc<RObject>],
+    target: TargetContext,
+) -> Result<Rc<RObject>, Error> {
+    invoke_block(vm, block, Some(recv), args, None, 0, Some(target))
 }
