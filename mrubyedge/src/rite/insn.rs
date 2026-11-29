@@ -500,61 +500,60 @@ fn operand(bin: &mut &[u8], wide: bool) -> Result<u16, Error> {
     }
 }
 
-fn fetch_z(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    byte(bin)?;
-    Ok(Fetched::Z)
-}
-fn fetch_b(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    byte(bin)?;
-    Ok(Fetched::B(byte(bin)?))
-}
-fn fetch_bb(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    byte(bin)?;
-    Ok(Fetched::BB(byte(bin)?, byte(bin)?))
-}
-fn fetch_bbb(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    byte(bin)?;
-    Ok(Fetched::BBB(byte(bin)?, byte(bin)?, byte(bin)?))
-}
-fn fetch_bs(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    byte(bin)?;
-    Ok(Fetched::BS(byte(bin)?, operand(bin, true)?))
-}
-fn fetch_bss(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    byte(bin)?;
-    Ok(Fetched::BSS(
-        byte(bin)?,
-        operand(bin, true)?,
-        operand(bin, true)?,
-    ))
-}
-fn fetch_s(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    byte(bin)?;
-    Ok(Fetched::S(operand(bin, true)?))
-}
-fn fetch_w(bin: &mut &[u8]) -> Result<Fetched, Error> {
-    byte(bin)?;
-    Ok(Fetched::W(
-        (u32::from(byte(bin)?) << 16) | u32::from(operand(bin, true)?),
-    ))
+#[derive(Clone, Copy)]
+#[allow(clippy::upper_case_acronyms)] // Operand names match mruby/opcode.h.
+enum Format {
+    Z,
+    B,
+    BB,
+    BBB,
+    BS,
+    BSS,
+    S,
+    W,
 }
 
-const Z: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_z;
-const B: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_b;
-const BB: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_bb;
-const BBB: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_bbb;
-const BS: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_bs;
-const BSS: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_bss;
-const S: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_s;
-const W: fn(&mut &[u8]) -> Result<Fetched, Error> = fetch_w;
+impl Format {
+    fn fetch(self, bin: &mut &[u8], prefix: Option<OpCode>) -> Result<Fetched, Error> {
+        let first = matches!(prefix, Some(OpCode::EXT1 | OpCode::EXT3));
+        let second = matches!(prefix, Some(OpCode::EXT2 | OpCode::EXT3));
+        Ok(match self {
+            Self::Z => Fetched::Z,
+            Self::B => Fetched::B(operand(
+                bin,
+                first && !matches!(prefix, Some(OpCode::EXT3)),
+            )?),
+            Self::BB => Fetched::BB(operand(bin, first)?, operand(bin, second)?),
+            Self::BBB => Fetched::BBB(operand(bin, first)?, operand(bin, second)?, byte(bin)?),
+            Self::BS => Fetched::BS(operand(bin, first)?, operand(bin, true)?),
+            Self::BSS => Fetched::BSS(
+                operand(bin, first)?,
+                operand(bin, true)?,
+                operand(bin, true)?,
+            ),
+            Self::S => Fetched::S(operand(bin, true)?),
+            Self::W => Fetched::W((u32::from(byte(bin)?) << 16) | u32::from(operand(bin, true)?)),
+        })
+    }
+}
 
 type FetchFn = fn(&mut &[u8]) -> Result<Fetched, Error>;
 
+macro_rules! formats {
+    ($($format:ident),* $(,)?) => {
+        const FORMATS: [Format; OpCode::NumberOfOpcode as usize] = [$(Format::$format),*];
+        pub const FETCH_TABLE: [FetchFn; OpCode::NumberOfOpcode as usize] = [$(|bin| {
+            byte(bin)?;
+            Format::$format.fetch(bin, None)
+        }),*];
+    };
+}
+
 #[rustfmt::skip]
-pub const FETCH_TABLE: [FetchFn; OpCode::NumberOfOpcode as usize] = [
+formats! {
     Z, BB, BB, BB, BB, B, B, B, B, B, B, B, B, B, BS, BSS, BB, B, B, B, B, BB, BB, BB, BB, BB,
     BB, BB, BB, BB, BB, BB, BB, BBB, BBB, B, BB, B, S, BS, BS, BS, S, B, BB, B, B, BBB, BB, BBB,
     BBB, BB, BBB, Z, BB, BB, BS, W, BB, Z, BB, B, B, Z, Z, Z, Z, B, BS, B, BB, B, BB, BBB, BBB,
     B, B, B, B, B, B, B, BB, BBB, B, BB, B, BBB, BBB, BBB, B, BB, BB, B, BB, BB, B, BB, BB, BB,
     B, B, B, BB, BB, BB, BB, BBB, BBB, BB, B, B, B, BBB, B, Z, Z, Z, Z,
-];
+}
