@@ -40,6 +40,8 @@ pub type HashPair = (Rc<RObject>, Rc<RObject>);
 /// resume after deletion without keeping a borrow across a Ruby callback.
 #[derive(Debug, Clone, Default)]
 pub struct OrderedHash {
+    pub(crate) default_proc: Option<Rc<RObject>>,
+    pub(crate) default: Option<Rc<RObject>>,
     index: RHashMap<ValueHasher, u64>,
     rows: std::collections::BTreeMap<u64, (ValueHasher, HashPair)>,
     next_id: u64,
@@ -57,6 +59,13 @@ impl FromIterator<(ValueHasher, HashPair)> for OrderedHash {
 }
 
 impl OrderedHash {
+    pub(crate) fn next_pair(&self, start: u64) -> Option<(u64, HashPair)> {
+        self.rows
+            .range(start..)
+            .next()
+            .map(|(id, (_, pair))| (*id, pair.clone()))
+    }
+
     pub fn len(&self) -> usize {
         self.index.len()
     }
@@ -912,6 +921,7 @@ impl RObject {
     }
 
     pub(crate) fn hash_borrow_mut(&self) -> Result<std::cell::RefMut<'_, OrderedHash>, Error> {
+        self.check_frozen()?;
         match &self.value {
             RValue::Hash(h) => Ok(h.borrow_mut()),
             _ => Err(Error::TypeMismatch),

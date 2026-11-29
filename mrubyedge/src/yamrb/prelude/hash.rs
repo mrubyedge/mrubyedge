@@ -1,3 +1,12 @@
+use super::collection::equal;
+use super::collection::nonrecursive;
+use super::module::arity;
+use crate::yamrb::helpers::mrb_call_block;
+use crate::yamrb::helpers::mrb_funcall;
+use crate::yamrb::value::HashPair;
+use crate::yamrb::value::OrderedHash;
+use crate::yamrb::value::ValueHasher;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::{
@@ -13,10 +22,11 @@ use crate::{
     },
 };
 
+type Value = Rc<RObject>;
+type ResultValue = Result<Value, Error>;
+
 pub(crate) fn initialize_hash(vm: &mut VM) {
     let hash_class = vm.define_standard_class("Hash");
-
-    mrb_define_class_cmethod(vm, hash_class.clone(), "new", Box::new(mrb_hash_new));
 
     mrb_define_cmethod(
         vm,
@@ -82,10 +92,11 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
 
     let enumerable_module = vm.get_module_by_name("Enumerable");
     mrb_include_module(&hash_class, enumerable_module).expect("failed to include Enumerable");
+    mrb_define_cmethod(vm, hash_class.clone(), "initialize", Box::new(initialize));
 }
 
-pub fn mrb_hash_new(_vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    Ok(Rc::new(RObject::hash(RHashMap::default())))
+pub fn mrb_hash_new(_: &mut VM, _: &[Value]) -> ResultValue {
+    Ok(RObject::hash(RHashMap::default()).to_refcount_assigned())
 }
 
 fn mrb_hash_get_index_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -93,21 +104,12 @@ fn mrb_hash_get_index_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObje
     mrb_hash_get_index(this, args[0].clone())
 }
 
-pub fn mrb_hash_get_index(this: Rc<RObject>, key: Rc<RObject>) -> Result<Rc<RObject>, Error> {
-    let hash = match &this.value {
-        RValue::Hash(a) => a,
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#[] must called on a hash".to_string(),
-            ));
-        }
-    };
-    let hash = hash.borrow();
-    let key = key.as_ref().as_hash_key()?;
-    match hash.get(&key) {
-        Some((_, value)) => Ok(value.clone()),
-        None => Ok(RObject::nil_rc()),
-    }
+pub fn mrb_hash_get_index(this: Value, key: Value) -> ResultValue {
+    let h = table(&this)?.borrow();
+    Ok(h.get(&key.as_hash_key()?)
+        .map(|p| p.1.clone())
+        .or_else(|| h.default.clone())
+        .unwrap_or_else(RObject::nil_rc))
 }
 
 fn mrb_hash_set_index_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -496,4 +498,35 @@ fn test_mrb_hash_size() {
     let size = mrb_hash_size(&mut vm, &[]).expect("getting size failed");
     let size: i64 = size.as_ref().try_into().expect("size is not integer");
     assert_eq!(size, 1);
+}
+
+fn table(hash: &RObject) -> Result<&RefCell<OrderedHash>, Error> {
+    match &hash.value {
+        RValue::Hash(h) => Ok(h),
+        _ => Err(Error::TypeMismatch),
+    }
+}
+
+fn pair((key, val): HashPair) -> Value {
+    RObject::array(vec![key, val]).to_refcount_assigned()
+}
+
+fn initialize(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    let block = vm.native_block.clone();
+    let args = vm.native_args(args);
+    let keywords = vm
+        .keyword_hash()
+        .filter(|object| matches!(&object.value, RValue::Hash(h) if !h.borrow().is_empty()));
+    arity(
+        args.len() + usize::from(keywords.is_some()),
+        0,
+        usize::from(block.is_none()),
+    )?;
+    let mut h = this.hash_borrow_mut()?;
+    h.clear();
+    h.default = args.first().cloned().or(keywords);
+    h.default_proc = block;
+    drop(h);
+    Ok(this)
 }
