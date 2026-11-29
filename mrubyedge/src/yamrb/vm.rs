@@ -518,6 +518,20 @@ impl VM {
         vm.hash_aset_func
             .set(resolve_method(&vm.hash_class, "[]=").and_then(|(_, m)| m.func));
 
+        let mut core = crate::rite::load(include_bytes!(concat!(env!("OUT_DIR"), "/mrblib.mrb")))
+            .expect("load built-in Ruby methods");
+        #[cfg(feature = "insn-limit")]
+        let user_limit = std::mem::replace(&mut vm.insn_limit, usize::MAX);
+        vm.eval_rite(&mut core)
+            .expect("initialize built-in Ruby methods");
+        #[cfg(feature = "insn-limit")]
+        {
+            vm.insn_limit = user_limit;
+            vm.reset_insn_count();
+        }
+        vm.current_irep = vm.irep.clone();
+        vm.pc.set(0);
+        vm.regs.fill(None);
         vm
     }
 
