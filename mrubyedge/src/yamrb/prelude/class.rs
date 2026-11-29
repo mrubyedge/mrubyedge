@@ -17,12 +17,6 @@ type ResultValue = Result<Value, Error>;
 
 pub(crate) fn initialize_class(vm: &mut VM) {
     let module_class = vm.get_class_by_name("Module");
-    mrb_define_cmethod(
-        vm,
-        module_class.clone(),
-        "inspect",
-        Box::new(mrb_module_inspect),
-    );
 
     let class_class = vm.define_standard_class_with_superclass("Class", module_class);
     mrb_define_cmethod(
@@ -241,20 +235,6 @@ fn mrb_class_ancestors(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>
         .map(|m| RObject::class_or_module(m.clone(), vm))
         .collect();
     Ok(RObject::array(ancestors).to_refcount_assigned())
-}
-
-fn mrb_module_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let class = vm.getself()?;
-    let class_name = match &class.value {
-        RValue::Class(c) => c.full_name(),
-        RValue::Module(m) => m.full_name(),
-        _ => {
-            return Err(Error::RuntimeError(
-                "Module#inspect must be called from module or class".to_string(),
-            ));
-        }
-    };
-    Ok(Rc::new(RObject::string(class_name)))
 }
 
 #[test]

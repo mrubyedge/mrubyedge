@@ -26,6 +26,18 @@ pub(crate) fn arity(given: usize, min: usize, max: usize) -> Result<(), Error> {
 
 pub(crate) fn initialize_module(vm: &mut VM) {
     let module_class = vm.define_standard_class("Module");
+    for name in ["included", "prepended", "extended"] {
+        mrb_define_cmethod(
+            vm,
+            module_class.clone(),
+            name,
+            Box::new(|_, _| Ok(RObject::nil_rc())),
+        );
+    }
+    mrb_define_cmethod(vm, module_class.clone(), "===", Box::new(case_equal));
+    mrb_define_cmethod(vm, module_class.clone(), "to_s", Box::new(inspect));
+    mrb_define_cmethod(vm, module_class.clone(), "inspect", Box::new(inspect));
+    mrb_define_cmethod(vm, module_class.clone(), "name", Box::new(name));
     mrb_define_cmethod(vm, module_class.clone(), "module_function", Box::new(module_function));
     for (name, visibility) in [
         ("public", Visibility::Public),
@@ -594,4 +606,29 @@ pub(crate) fn check_visible(
             recv.get_class(vm).full_name()
         ),
     ))
+}
+
+fn name(vm: &mut VM, _: &[Value]) -> ResultValue {
+    let module = vm.getself()?.namespace()?;
+    Ok(
+        if module.sym_id.name.is_empty() && module.assigned_name.borrow().is_none() {
+            RObject::nil_rc()
+        } else {
+            RObject::string(module.full_name()).to_refcount_assigned()
+        },
+    )
+}
+
+fn inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
+    Ok(RObject::string(vm.getself()?.namespace()?.full_name()).to_refcount_assigned())
+}
+
+fn case_equal(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 1, 1)?;
+    let module = vm.getself()?.namespace()?;
+    Ok(RObject::boolean_rc(super::object::mrb_is_a(
+        vm,
+        args[0].clone(),
+        module,
+    )))
 }
