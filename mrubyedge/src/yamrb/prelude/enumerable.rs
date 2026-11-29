@@ -265,59 +265,28 @@ fn mrb_enumerable_sort(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>,
 
 // Enumerable#sort_by: Returns an array with elements sorted by the block's return value
 fn mrb_enumerable_sort_by(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let original_block = args
-        .last()
-        .cloned()
-        .ok_or_else(|| Error::ArgumentError("block should be specified".to_string()))?;
+    let original_block = super::collection::iteration_block(vm, args)?;
 
     // Collect elements first using to_a
     let this = vm.getself()?;
     let array = mrb_funcall(vm, Some(this), "to_a", &[])?;
     let elements: Vec<Rc<RObject>> = array.as_ref().try_into()?;
 
-    // Collect keys by calling the block on each element
-    let mut sort_keys: Vec<Rc<RObject>> = Vec::new();
-    for elem in &elements {
-        // A break discards the sort; its value becomes the method result.
-        let key = match mrb_call_block(
+    let mut pairs = Vec::with_capacity(elements.len());
+    for elem in elements {
+        let key = mrb_call_block(
             vm,
             original_block.clone(),
             None,
-            std::slice::from_ref(elem),
+            std::slice::from_ref(&elem),
             0,
-        ) {
-            Ok(k) => k,
-            Err(Error::Break(v)) => {
-                vm.exception.take();
-                return Ok(v);
-            }
-            Err(e) => return Err(e),
-        };
-        sort_keys.push(key);
+        )?;
+        pairs.push((elem, key));
     }
-
-    let mut elements = elements;
-    let mut sort_keys = sort_keys;
-
-    let mut pairs: Vec<(Rc<RObject>, Rc<RObject>)> =
-        elements.drain(..).zip(sort_keys.drain(..)).collect();
-
-    pairs.sort_by(|a, b| {
-        let args = vec![b.1.clone()];
-        let cmp_result = mrb_funcall(vm, Some(a.1.clone()), "<=>", &args);
-        match cmp_result {
-            Ok(cmp_obj) => {
-                let cmp_val: Result<i64, _> = cmp_obj.as_ref().try_into();
-                match cmp_val {
-                    Ok(v) => v.cmp(&0),
-                    Err(_) => std::cmp::Ordering::Equal,
-                }
-            }
-            Err(_) => std::cmp::Ordering::Equal,
-        }
-    });
-
-    let sorted: Vec<Rc<RObject>> = pairs.into_iter().map(|(elem, _)| elem).collect();
+    sort_with(&mut pairs, |a, b| {
+        super::collection::compare(vm, &a.1, &b.1, None)
+    })?;
+    let sorted = pairs.into_iter().map(|(elem, _)| elem).collect();
     Ok(RObject::array(sorted).to_refcount_assigned())
 }
 
