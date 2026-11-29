@@ -1045,13 +1045,19 @@ pub(crate) fn op_setidx(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let val = vm.get_current_regs_cloned(a + 2)?;
     // Same guard as the read side; the native returns the assigned value.
     if hash_aset_fast(vm, &recv) && matches!(recv.value, RValue::Hash(_)) {
-        crate::yamrb::prelude::hash::mrb_hash_set_index(recv, idx, val)
+        let assigned = crate::yamrb::prelude::hash::put(vm, &recv, idx, val)
             .inspect_err(|error| vm.prepare_exception(error, Some("[]=")))?;
+        vm.current_regs()[a] = Some(assigned);
         vm.hash_fast_hits.set(vm.hash_fast_hits.get() + 1);
         return Ok(());
     }
+    let class = recv.singleton_or_this_class(vm);
+    if let Some((owner, _)) = vm.resolve_method_cached(&class, "[]=") {
+        crate::yamrb::prelude::module::check_visible(vm, &owner, "[]=", &recv, true)?;
+    }
     let args = vec![idx, val];
-    mrb_funcall(vm, Some(recv), "[]=", &args)?;
+    let result = mrb_funcall(vm, Some(recv), "[]=", &args)?;
+    vm.current_regs()[a] = Some(result);
     Ok(())
 }
 
