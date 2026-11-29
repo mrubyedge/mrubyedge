@@ -1,22 +1,19 @@
 use std::ops::Range;
-use super::module::arity;
-use super::numeric::arg;
-use super::numeric::as_integer;
-use crate::yamrb::helpers::mrb_call_block;
-use crate::yamrb::helpers::mrb_call_block_breakable;
 use std::rc::Rc;
 
+use super::{
+    array::mrb_array_push,
+    module::arity,
+    numeric::{arg, as_integer},
+};
 use crate::{
     Error,
     yamrb::{
-        helpers::{mrb_define_class_cmethod, mrb_define_cmethod},
-        prelude::object,
-        value::{RObject, RSym, RValue},
+        helpers::{mrb_call_block, mrb_call_block_breakable, mrb_define_cmethod},
+        value::{RObject, RValue},
         vm::VM,
     },
 };
-
-use super::array::mrb_array_push;
 
 // Initializes String class and its methods.
 type Value = Rc<RObject>;
@@ -26,14 +23,43 @@ type StringMethod = fn(&mut VM, &[Value]) -> ResultValue;
 pub(crate) fn initialize_string(vm: &mut VM) {
     let string_class = vm.define_standard_class("String");
 
-    
-    mrb_define_cmethod(vm, string_class.clone(), "size", Box::new(mrb_string_size));
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "inspect",
-        Box::new(mrb_string_inspect),
-    );
+    let methods: &[(&str, StringMethod)] = &[
+        ("size", mrb_string_size),
+        ("inspect", mrb_string_inspect),
+        ("initialize", initialize),
+        ("initialize_copy", replace),
+        ("replace", replace),
+        ("<=>", compare),
+        ("==", equal),
+        ("eql?", equal),
+        ("hash", hash),
+        ("to_s", super::object::mrb_self),
+        ("b", binary),
+        ("+", add),
+        ("*", multiply),
+        ("<<", append),
+        ("clear", clear),
+        ("empty?", empty),
+        ("length", mrb_string_size),
+        ("bytesize", bytesize),
+        ("bytes", bytes),
+        ("chars", chars),
+        ("ord", ord),
+        ("[]=", assign),
+        ("bytesplice", bytesplice),
+        ("getbyte", getbyte),
+        ("setbyte", setbyte),
+        ("split", split),
+        ("each_line", each_line),
+        ("to_i", to_i),
+        ("to_f", to_f),
+        ("to_sym", intern),
+        ("intern", intern),
+        ("unpack", mrb_string_unpack),
+    ];
+    for &(name, method) in methods {
+        mrb_define_cmethod(vm, string_class.clone(), name, Box::new(method));
+    }
     super::module::mrb_include_module(&string_class, vm.get_module_by_name("Comparable")).unwrap();
     mrb_define_cmethod(
         vm,
@@ -41,25 +67,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         "__ENCODING__",
         Box::new(|_, _| Ok(text("UTF-8"))),
     );
-    mrb_define_cmethod(vm, string_class.clone(), "initialize", Box::new(initialize));
-    mrb_define_cmethod(vm, string_class.clone(), "initialize_copy", Box::new(replace));
-    mrb_define_cmethod(vm, string_class.clone(), "replace", Box::new(replace));
-    mrb_define_cmethod(vm, string_class.clone(), "<=>", Box::new(compare));
-    mrb_define_cmethod(vm, string_class.clone(), "==", Box::new(equal));
-    mrb_define_cmethod(vm, string_class.clone(), "eql?", Box::new(equal));
-    mrb_define_cmethod(vm, string_class.clone(), "hash", Box::new(hash));
-    mrb_define_cmethod(vm, string_class.clone(), "to_s", Box::new(super::object::mrb_self));
-    mrb_define_cmethod(vm, string_class.clone(), "b", Box::new(binary));
-    mrb_define_cmethod(vm, string_class.clone(), "+", Box::new(add));
-    mrb_define_cmethod(vm, string_class.clone(), "*", Box::new(multiply));
-    mrb_define_cmethod(vm, string_class.clone(), "<<", Box::new(append));
-    mrb_define_cmethod(vm, string_class.clone(), "clear", Box::new(clear));
-    mrb_define_cmethod(vm, string_class.clone(), "empty?", Box::new(empty));
-    mrb_define_cmethod(vm, string_class.clone(), "length", Box::new(mrb_string_size));
-    mrb_define_cmethod(vm, string_class.clone(), "bytesize", Box::new(bytesize));
-    mrb_define_cmethod(vm, string_class.clone(), "bytes", Box::new(bytes));
-    mrb_define_cmethod(vm, string_class.clone(), "chars", Box::new(chars));
-    mrb_define_cmethod(vm, string_class.clone(), "ord", Box::new(ord));
     for name in ["[]", "slice", "slice!", "byteslice"] {
         mrb_define_cmethod(
             vm,
@@ -68,10 +75,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
             Box::new(move |vm, args| slice(vm, args, name)),
         );
     }
-    mrb_define_cmethod(vm, string_class.clone(), "[]=", Box::new(assign));
-    mrb_define_cmethod(vm, string_class.clone(), "bytesplice", Box::new(bytesplice));
-    mrb_define_cmethod(vm, string_class.clone(), "getbyte", Box::new(getbyte));
-    mrb_define_cmethod(vm, string_class.clone(), "setbyte", Box::new(setbyte));
     for name in ["index", "rindex", "byteindex", "byterindex"] {
         mrb_define_cmethod(
             vm,
@@ -88,8 +91,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
             Box::new(move |vm, args| contains(vm, args, name)),
         );
     }
-    mrb_define_cmethod(vm, string_class.clone(), "split", Box::new(split));
-    mrb_define_cmethod(vm, string_class.clone(), "each_line", Box::new(each_line));
     for name in [
         "upcase",
         "downcase",
@@ -123,11 +124,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
             Box::new(move |vm, args| substitute(vm, args, name)),
         );
     }
-    mrb_define_cmethod(vm, string_class.clone(), "to_i", Box::new(to_i));
-    mrb_define_cmethod(vm, string_class.clone(), "to_f", Box::new(to_f));
-    mrb_define_cmethod(vm, string_class.clone(), "to_sym", Box::new(intern));
-    mrb_define_cmethod(vm, string_class.clone(), "intern", Box::new(intern));
-    mrb_define_cmethod(vm, string_class.clone(), "unpack", Box::new(mrb_string_unpack));
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
