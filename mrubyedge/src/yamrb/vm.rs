@@ -101,6 +101,7 @@ pub(crate) struct ExecutionFrame {
 }
 
 pub struct VM {
+    pub(crate) numeric_operator_cache: [[(u64, bool); 9]; 2],
     pub(crate) copying_object: Option<Rc<RObject>>,
     pub(crate) default_visibility: Rc<Cell<Visibility>>,
     pub(crate) lexical_nesting: Rc<[Rc<RModule>]>,
@@ -476,6 +477,7 @@ impl VM {
             lexical_nesting: Rc::default(),
             default_visibility: Rc::default(),
             copying_object: None,
+            numeric_operator_cache: [[(u64::MAX, false); 9]; 2],
             target_class,
             exception,
             const_version,

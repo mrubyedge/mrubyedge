@@ -205,3 +205,36 @@ impl NumericOp {
         }
     }
 }
+
+pub(crate) fn define_operators(vm: &mut VM, klass: &Rc<RClass>) {
+    use NumericOp::*;
+    for op in [Add, Sub, Mul, Div, Eq, Lt, Le, Gt, Ge] {
+        mrb_define_cmethod_fast(
+            vm,
+            klass.clone(),
+            op.name(),
+            FastOp::Operator(op),
+            Box::new(move |vm, args| op.apply(&*vm.getself()?, arg(args)?)),
+        );
+    }
+    mrb_define_cmethod_fast(
+        vm,
+        klass.clone(),
+        "<=>",
+        FastOp::NumCmp,
+        Box::new(|vm, args| Ok(spaceship(&vm.getself()?.value, &arg(args)?.value))),
+    );
+    mrb_define_cmethod(
+        vm,
+        klass.clone(),
+        "eql?",
+        Box::new(|vm, args| {
+            let left = vm.getself()?;
+            let right = arg(args)?;
+            Ok(RObject::boolean_rc(
+                std::mem::discriminant(&left.value) == std::mem::discriminant(&right.value)
+                    && compare(&left.value, &right.value) == Some(Ordering::Equal),
+            ))
+        }),
+    );
+}

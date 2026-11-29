@@ -8,6 +8,7 @@ use crate::rite::insn::{Fetched, OpCode};
 use crate::yamrb::helpers::mrb_call_inspect;
 
 use super::prelude::hash::mrb_hash_delete;
+use super::prelude::numeric::{self, NumericOp};
 use super::prelude::object::mrb_object_is_equal;
 use super::value::RHashMap;
 use super::{helpers::mrb_funcall, value::*, vm::*};
@@ -3132,4 +3133,58 @@ fn splat(vm: &mut VM, value: Rc<RObject>) -> Result<Vec<Rc<RObject>>, Error> {
         }
     }
     Ok(vec![value])
+}
+
+fn numeric_operator_pristine(vm: &mut VM, recv: &Rc<RObject>, op: NumericOp) -> bool {
+    let kind = match recv.value {
+        RValue::Integer(_) => 0,
+        RValue::Float(_) => 1,
+        _ => return false,
+    };
+    let version = vm.method_version.get();
+    let (stamp, pristine) = vm.numeric_operator_cache[kind][op as usize];
+    if version == stamp {
+        return pristine;
+    }
+    let klass = recv.get_class(vm);
+    let pristine = vm
+        .resolve_method_cached(&klass, op.name())
+        .is_some_and(|(owner, method)| {
+            owner.method_visibility(op.name()) == Visibility::Public
+                && matches!(method.fast_op, Some(FastOp::Operator(actual)) if actual == op)
+        });
+    vm.numeric_operator_cache[kind][op as usize] = (version, pristine);
+    pristine
+}
+
+fn arithmetic(
+    vm: &mut VM,
+    op: NumericOp,
+    a: usize,
+    lhs: Rc<RObject>,
+    rhs: Rc<RObject>,
+) -> Result<(), Error> {
+    let result = if numeric_operator_pristine(vm, &lhs, op) {
+        op.apply(&lhs, &rhs)?
+    } else {
+        let class = lhs.singleton_or_this_class(vm);
+        if let Some((owner, _)) = vm.resolve_method_cached(&class, op.name()) {
+            super::prelude::module::check_visible(vm, &owner, op.name(), &lhs, true)?;
+        }
+        mrb_funcall(vm, Some(lhs), op.name(), &[rhs])?
+    };
+    vm.current_regs()[a] = Some(result);
+    Ok(())
+}
+
+fn binary_op(vm: &mut VM, operand: &Fetched, op: NumericOp) -> Result<(), Error> {
+    let a = operand.as_b()? as usize;
+    let lhs = vm.get_current_regs_cloned(a)?;
+    let rhs = vm.get_current_regs_cloned(a + 1)?;
+    arithmetic(vm, op, a, lhs, rhs)
+}
+
+fn immediate_op(vm: &mut VM, a: usize, immediate: i64, op: NumericOp) -> Result<(), Error> {
+    let lhs = vm.get_current_regs_cloned(a)?;
+    arithmetic(vm, op, a, lhs, RObject::integer_rc(immediate))
 }
