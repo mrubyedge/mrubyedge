@@ -34,6 +34,7 @@ fn call_block(
     let prev_n_args = vm.current_n_args.get();
     push_callinfo(vm, method_id, args.len(), method_owner, return_register);
 
+    vm.enter_proc_scope(&block);
     if !is_method {
         let frame = vm.frames.last_mut().unwrap();
         frame.is_lambda = block.is_lambda;

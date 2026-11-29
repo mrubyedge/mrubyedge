@@ -1644,8 +1644,11 @@ pub(crate) fn do_op_send_with_id(
     }
 
     vm.pc.set(0);
+    vm.enter_proc_scope(&method);
+    vm.upper = method.environ.clone();
     vm.current_irep = method.irep.ok_or_else(|| Error::internal("empry irep"))?;
     vm.current_regs_offset += a as usize;
+    vm.initialize_locals(n + 2);
     Ok(())
 }
 
@@ -1930,12 +1933,15 @@ pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     }
 
     vm.pc.set(0);
+    vm.enter_proc_scope(&method);
+    vm.upper = method.environ.clone();
     vm.current_irep = method
         .irep
         .as_ref()
         .ok_or_else(|| Error::internal("empty irep"))?
         .clone();
     vm.current_regs_offset += a;
+    vm.initialize_locals(argc + 2);
     Ok(())
 }
 
@@ -2772,6 +2778,10 @@ pub(crate) fn op_lambda(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
             sym_id: Some("<lambda>".into()),
             environ: Some(environ),
             block_self: Some(vm.getself()?),
+            lexical_target: Some(vm.lexical_scope.clone()),
+            lexical_nesting: vm.lexical_nesting.clone(),
+            visibility_scope: Some(vm.default_visibility.clone()),
+            definition_target: Some(vm.target_class.clone()),
             ..RProc::default()
         }),
         object_id: u64::MAX.into(),
@@ -2796,6 +2806,10 @@ pub(crate) fn op_block(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
             sym_id: Some("<block>".into()),
             environ: Some(environ),
             block_self: Some(vm.getself()?),
+            lexical_target: Some(vm.lexical_scope.clone()),
+            lexical_nesting: vm.lexical_nesting.clone(),
+            visibility_scope: Some(vm.default_visibility.clone()),
+            definition_target: Some(vm.target_class.clone()),
             ..RProc::default()
         }),
         object_id: u64::MAX.into(),
@@ -2814,6 +2828,9 @@ pub(crate) fn op_method(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         value: super::value::RValue::Proc(super::value::RProc {
             irep,
             is_rb_func: true,
+            lexical_target: Some(vm.lexical_scope.clone()),
+            lexical_nesting: vm.lexical_nesting.clone(),
+            definition_target: Some(vm.target_class.clone()),
             ..RProc::default()
         }),
         object_id: u64::MAX.into(),
@@ -2938,13 +2955,18 @@ pub(crate) fn op_exec(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let irep = vm.current_irep.reps[b as usize].clone();
     vm.current_irep = irep;
     vm.current_regs_offset += a as usize;
-
+    vm.initialize_locals(1);
+    vm.default_visibility = Rc::default();
     // If recv is a Class or Module, set target_class accordingly
     vm.target_class = match &recv.value {
         RValue::Class(klass) => TargetContext::Class(klass.clone()),
         RValue::Module(module) => TargetContext::Module(module.clone()),
         _ => TargetContext::Class(recv.get_class(vm)),
     };
+    vm.lexical_scope = vm.target_class.clone();
+    let mut nesting = vm.lexical_nesting.to_vec();
+    nesting.push(super::prelude::module::current_module(vm));
+    vm.lexical_nesting = nesting.into();
     Ok(())
 }
 
@@ -3078,6 +3100,9 @@ fn method_from_irep(vm: &VM, index: usize, sym: RSym) -> RProc {
         irep: Some(vm.current_irep.reps[index].clone()),
         is_rb_func: true,
         sym_id: Some(sym),
+        lexical_target: Some(vm.lexical_scope.clone()),
+        lexical_nesting: vm.lexical_nesting.clone(),
+        definition_target: Some(vm.target_class.clone()),
         ..RProc::default()
     }
 }

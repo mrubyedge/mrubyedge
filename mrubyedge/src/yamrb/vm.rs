@@ -87,6 +87,9 @@ impl Breadcrumb {
 
 #[derive(Debug)]
 pub(crate) struct ExecutionFrame {
+    caller_visibility: Rc<Cell<Visibility>>,
+    caller_nesting: Rc<[Rc<RModule>]>,
+    caller_lexical_scope: TargetContext,
     pub id: usize,
     pub return_target: usize,
     pub is_lambda: bool,
@@ -96,6 +99,9 @@ pub(crate) struct ExecutionFrame {
 }
 
 pub struct VM {
+    pub(crate) default_visibility: Rc<Cell<Visibility>>,
+    pub(crate) lexical_nesting: Rc<[Rc<RModule>]>,
+    pub lexical_scope: TargetContext,
     pub irep: Rc<IREP>,
 
     pub id: usize,
@@ -275,6 +281,17 @@ impl RFnStack {
 }
 
 impl VM {
+    pub(crate) fn enter_proc_scope(&mut self, proc: &RProc) {
+        if let Some(target) = &proc.lexical_target {
+            self.lexical_scope = target.clone();
+            self.lexical_nesting = proc.lexical_nesting.clone();
+        }
+        self.default_visibility = proc.visibility_scope.clone().unwrap_or_default();
+        if let Some(target) = &proc.definition_target {
+            self.target_class = target.clone();
+        }
+    }
+
     pub fn set_last_line(&self, value: Rc<RObject>) {
         if let Some(frame) = self.frames.last() {
             *frame.special.borrow_mut() = (!value.is_nil()).then_some(value);
@@ -424,6 +441,9 @@ impl VM {
             kargs,
             current_kargs,
             native_block: None,
+            lexical_scope: target_class.clone(),
+            lexical_nesting: Rc::default(),
+            default_visibility: Rc::default(),
             target_class,
             exception,
             const_version,
@@ -584,6 +604,9 @@ impl VM {
             return_target: id,
             is_lambda: false,
             special: Default::default(),
+            caller_lexical_scope: self.lexical_scope.clone(),
+            caller_nesting: self.lexical_nesting.clone(),
+            caller_visibility: self.default_visibility.clone(),
             caller_upper: self.upper.take(),
             caller_n_args: self.current_n_args.get(),
         });
@@ -627,6 +650,9 @@ impl VM {
         }
         self.has_env_ref.remove(&frame.id);
         self.upper = frame.caller_upper;
+        self.lexical_scope = frame.caller_lexical_scope;
+        self.lexical_nesting = frame.caller_nesting;
+        self.default_visibility = frame.caller_visibility;
         self.current_n_args.set(frame.caller_n_args);
     }
 

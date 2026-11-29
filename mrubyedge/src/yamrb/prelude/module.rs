@@ -5,7 +5,7 @@ use crate::{
     yamrb::{
         helpers::{mrb_define_cmethod, mrb_funcall},
         value::*,
-        vm::VM,
+        vm::{TargetContext, VM},
     },
 };
 
@@ -328,4 +328,23 @@ fn ancestors(vm: &mut VM, _: &[Value]) -> ResultValue {
             .collect(),
     )
     .to_refcount_assigned())
+}
+
+pub(crate) fn current_module(vm: &VM) -> Rc<RModule> {
+    match &vm.target_class {
+        TargetContext::Module(m) => m.clone(),
+        TargetContext::Class(c) => c.module.clone(),
+    }
+}
+
+pub(crate) fn scope(module: &Rc<RModule>) -> TargetContext {
+    match module
+        .underlying
+        .borrow()
+        .as_ref()
+        .and_then(|c| c.upgrade())
+    {
+        Some(c) => TargetContext::Class(c),
+        None => TargetContext::Module(module.clone()),
+    }
 }
