@@ -41,12 +41,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
     mrb_define_cmethod(
         vm,
         string_class.clone(),
-        "split",
-        Box::new(mrb_string_split),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
         "lstrip",
         Box::new(mrb_string_lstrip),
     );
@@ -200,6 +194,7 @@ pub(crate) fn initialize_string(vm: &mut VM) {
             Box::new(move |vm, args| contains(vm, args, name)),
         );
     }
+    mrb_define_cmethod(vm, string_class.clone(), "split", Box::new(split));
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
@@ -375,24 +370,6 @@ fn mrb_string_chomp_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObjec
     } else {
         Ok(RObject::nil_rc())
     }
-}
-
-fn mrb_string_split(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-
-    let result = if args.is_empty() {
-        // Split by whitespace
-        this.split_whitespace()
-            .map(|s| Rc::new(RObject::string(s.to_string())))
-            .collect()
-    } else {
-        let separator: String = args[0].as_ref().try_into()?;
-        this.split(&separator)
-            .map(|s| Rc::new(RObject::string(s.to_string())))
-            .collect()
-    };
-
-    Ok(Rc::new(RObject::array(result)))
 }
 
 fn mrb_string_lstrip(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -942,4 +919,70 @@ fn contains(vm: &mut VM, args: &[Value], name: &str) -> ResultValue {
         _ => needle.is_empty() || bytes.windows(needle.len()).any(|w| w == needle.as_slice()),
     };
     Ok(RObject::boolean_rc(found))
+}
+
+fn ascii_space(c: u8) -> bool {
+    c == b' ' || (b'\t'..=b'\r').contains(&c)
+}
+
+fn split(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 0, 2)?;
+    let this = vm.getself()?;
+    let s = data(&this)?;
+    let utf8 = this.string_is_utf8()?;
+    let separator = args
+        .first()
+        .filter(|s| !s.is_nil())
+        .map(|s| data(s))
+        .transpose()?;
+    let limit = args.get(1).map(|n| as_integer(n)).transpose()?.unwrap_or(0);
+    let mut fields = Vec::new();
+    let mut start = 0;
+    let whitespace = separator.as_deref().is_none_or(|s| s == b" ");
+    let sep = separator.as_deref().unwrap_or(b" ");
+    if !s.is_empty() {
+        if limit == 1 {
+            fields.push(&s[..]);
+        } else {
+            let mut cursor = 0;
+            if whitespace {
+                while s.get(cursor).is_some_and(|&b| ascii_space(b)) {
+                    cursor += 1;
+                }
+                start = cursor;
+            }
+            while cursor < s.len() && (limit <= 0 || fields.len() + 1 < limit as usize) {
+                let end = cursor + width(&s[cursor..], utf8);
+                if whitespace && ascii_space(s[cursor]) {
+                    fields.push(&s[start..cursor]);
+                    while s.get(cursor).is_some_and(|&b| ascii_space(b)) {
+                        cursor += 1;
+                    }
+                } else if !whitespace && sep.is_empty() {
+                    fields.push(&s[start..end]);
+                    cursor = end;
+                } else if !whitespace && s[cursor..].starts_with(sep) {
+                    fields.push(&s[start..cursor]);
+                    cursor += sep.len();
+                } else {
+                    cursor = end;
+                    continue;
+                }
+                start = cursor;
+            }
+            fields.push(&s[start..]);
+            if limit == 0 {
+                while fields.last().is_some_and(|s| s.is_empty()) {
+                    fields.pop();
+                }
+            }
+        }
+    }
+    Ok(RObject::array(
+        fields
+            .into_iter()
+            .map(|f| string(f.to_vec(), utf8))
+            .collect(),
+    )
+    .to_refcount_assigned())
 }
