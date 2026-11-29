@@ -15,6 +15,7 @@ pub mod hash;
 pub mod integer;
 pub mod module;
 pub mod nilclass;
+pub mod numeric;
 pub mod object;
 pub mod proc;
 pub mod range;
