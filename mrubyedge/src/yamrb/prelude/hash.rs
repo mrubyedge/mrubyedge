@@ -282,26 +282,6 @@ fn mrb_hash_values(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Er
 
 // Hash#merge: Returns a new hash containing the contents of other_hash and the contents of self
 // Hash#merge!: Adds the contents of other_hash to self (destructive)
-fn mrb_hash_merge_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let other = &args[0];
-
-    let other_hash = match &other.value {
-        RValue::Hash(h) => h,
-        _ => {
-            return Err(Error::ArgumentError("argument must be a hash".to_string()));
-        }
-    };
-
-    let mut this_hash = this.hash_borrow_mut()?;
-    for (key_hash, (key, value)) in other_hash.borrow().iter() {
-        this_hash.insert(key_hash.clone(), (key.clone(), value.clone()));
-    }
-    drop(this_hash);
-
-    Ok(this)
-}
-
 // Hash#to_h: Returns self
 fn mrb_hash_to_h(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     vm.getself()
