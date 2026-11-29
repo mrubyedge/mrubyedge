@@ -36,6 +36,74 @@ pub(crate) fn initialize_range(vm: &mut VM) {
             _ => Err(Error::ArgumentError("expected 2..3 arguments".into())),
         }),
     );
+    for name in ["begin", "first", "end", "last", "exclude_end?"] {
+        mrb_define_cmethod(
+            vm,
+            range_class.clone(),
+            name,
+            Box::new(move |vm, args| {
+                super::module::arity(vm.native_args(args).len(), 0, 0)?;
+                let this = vm.getself()?;
+                let RValue::Range(beg, end, exc) = &this.value else {
+                    return Err(Error::TypeMismatch);
+                };
+                Ok(match name {
+                    "exclude_end?" => RObject::boolean_rc(*exc),
+                    "end" | "last" => end.clone(),
+                    _ => beg.clone(),
+                })
+            }),
+        );
+    }
+    for name in ["==", "eql?"] {
+        mrb_define_cmethod(
+            vm,
+            range_class.clone(),
+            name,
+            Box::new(move |vm, args| {
+                let this = vm.getself()?;
+                let RValue::Range(a, b, exc) = &this.value else {
+                    return Err(Error::TypeMismatch);
+                };
+                let [other] = vm.native_args(args) else {
+                    return Err(Error::ArgumentError("expected one argument".into()));
+                };
+                let RValue::Range(x, y, exc2) = &other.value else {
+                    return Ok(RObject::boolean_rc(false));
+                };
+                Ok(RObject::boolean_rc(
+                    exc == exc2 && equal(vm, a, x, name)? && equal(vm, b, y, name)?,
+                ))
+            }),
+        );
+    }
+    for name in ["to_s", "inspect"] {
+        mrb_define_cmethod(
+            vm,
+            range_class.clone(),
+            name,
+            Box::new(move |vm, args| {
+                super::module::arity(vm.native_args(args).len(), 0, 0)?;
+                let this = vm.getself()?;
+                let RValue::Range(a, b, exc) = &this.value else {
+                    return Err(Error::TypeMismatch);
+                };
+                let mut result = Vec::new();
+                if !a.is_nil() {
+                    result.extend(Vec::<u8>::try_from(
+                        mrb_funcall(vm, Some(a.clone()), name, &[])?.as_ref(),
+                    )?);
+                }
+                result.extend(if *exc { &b"..."[..] } else { &b".."[..] });
+                if !b.is_nil() {
+                    result.extend(Vec::<u8>::try_from(
+                        mrb_funcall(vm, Some(b.clone()), name, &[])?.as_ref(),
+                    )?);
+                }
+                Ok(RObject::string_from_vec(result).to_refcount_assigned())
+            }),
+        );
+    }
 }
 
 pub fn mrb_range_is_include(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
