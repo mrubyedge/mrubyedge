@@ -111,94 +111,6 @@ fn mrb_class_new(vm: &mut VM, args: &[Value]) -> ResultValue {
     Ok(obj)
 }
 
-fn mrb_class_attr_reader(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let class_ = vm.getself()?;
-    let class = match &class_.value {
-        RValue::Class(c) => c.clone(),
-        _ => {
-            return Err(Error::RuntimeError(
-                "Class#attr_reader must be called from class".to_string(),
-            ));
-        }
-    };
-    for arg in args.iter() {
-        match arg.value {
-            RValue::Symbol(ref sym) => {
-                let sym_id: &'static str = sym.name.clone().leak();
-                // Shared key and FNV hash built once; the closure (cold path)
-                // and the send-site inline path (warm) both reuse them.
-                let key: Rc<str> = format!("@{}", sym_id).into();
-                let hash = crate::yamrb::vm::fnv_hash(&key);
-                let attr = InlineAttr {
-                    key: key.clone(),
-                    hash,
-                    setter: false,
-                };
-                let method = move |vm: &mut VM, _args: &[Rc<RObject>]| {
-                    let this = vm.getself()?;
-                    Ok(this.get_ivar_hashed(&key, hash))
-                };
-                mrb_define_cmethod_attr(vm, class.clone(), sym_id, attr, Box::new(method));
-            }
-            RValue::Nil => {
-                // skip
-            }
-            _ => {
-                return Err(Error::RuntimeError(
-                    "Class#attr_reader must be called with symbols".to_string(),
-                ));
-            }
-        }
-    }
-    Ok(RObject::nil_rc())
-}
-
-fn mrb_class_attr_writer(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let class_ = vm.getself()?;
-    let class = match &class_.value {
-        RValue::Class(c) => c.clone(),
-        _ => {
-            return Err(Error::RuntimeError(
-                "Class#attr_reader must be called from class".to_string(),
-            ));
-        }
-    };
-    for arg in args.iter() {
-        match arg.value {
-            RValue::Symbol(ref sym) => {
-                let sym_id: &'static str = sym.name.clone().leak();
-                // Shared Rc<str> key and FNV hash built once; the closure
-                // (cold path) and the send-site inline path (warm) both reuse
-                // them.
-                let key: Rc<str> = format!("@{}", sym_id).into();
-                let hash = crate::yamrb::vm::fnv_hash(&key);
-                let attr = InlineAttr {
-                    key: key.clone(),
-                    hash,
-                    setter: true,
-                };
-                let method = move |vm: &mut VM, args: &[Rc<RObject>]| {
-                    let this = vm.getself()?;
-                    let value = args[0].clone();
-                    this.set_ivar_hashed(key.clone(), hash, value.clone());
-                    Ok(value)
-                };
-                let sym_id = format!("{}=", sym_id);
-                mrb_define_cmethod_attr(vm, class.clone(), &sym_id, attr, Box::new(method));
-            }
-            RValue::Nil => {
-                // skip
-            }
-            _ => {
-                return Err(Error::RuntimeError(
-                    "Class#attr_reader must be called with symbols".to_string(),
-                ));
-            }
-        }
-    }
-    Ok(RObject::nil_rc())
-}
-
 #[test]
 fn test_class_attr_accessor() {
     use crate::yamrb::helpers::*;
@@ -208,7 +120,7 @@ fn test_class_attr_accessor() {
     let args = vec![RObject::symbol("foo".into()).to_refcount_assigned()];
     let classobj = RObject::class(class.clone(), &mut vm);
     vm.current_regs()[0].replace(classobj.clone());
-    mrb_class_attr_acceccor(&mut vm, &args).expect("mrb_class_attr_acceccor failed");
+    attr(&mut vm, &args, true, true).expect("mrb_class_attr_acceccor failed");
 
     let instance = RObject::instance(class).to_refcount_assigned();
 
