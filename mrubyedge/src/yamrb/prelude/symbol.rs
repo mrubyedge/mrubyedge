@@ -1,14 +1,9 @@
-use crate::yamrb::helpers::mrb_funcall_with_block;
-use crate::yamrb::helpers::mrb_native_proc;
 use std::rc::Rc;
 
 use crate::Error;
-use crate::yamrb::helpers::{mrb_define_cmethod, mrb_funcall};
+use crate::yamrb::helpers::{mrb_define_cmethod, mrb_funcall_with_block, mrb_native_proc};
 
-use crate::yamrb::{
-    value::{RFn, RObject, RProc},
-    vm::VM,
-};
+use crate::yamrb::{value::RObject, vm::VM};
 
 pub(crate) fn initialize_symbol(vm: &mut VM) {
     let symbol_class = vm.define_standard_class("Symbol");
