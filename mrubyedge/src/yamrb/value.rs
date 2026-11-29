@@ -1454,7 +1454,7 @@ pub enum FastOp {
 }
 
 /// Ruby procedure (so-called `Proc`) representation (Ruby-defined or native function pointer).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RProc {
     /// Lambda returns (and breaks) terminate its own invocation.
     pub is_lambda: bool,

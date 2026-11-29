@@ -2759,17 +2759,12 @@ pub(crate) fn op_lambda(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         tt: RType::Proc,
         value: RValue::Proc(RProc {
             is_lambda: true,
-            return_target: None,
             irep,
             is_rb_func: true,
-            is_fnblock: false,
             sym_id: Some("<lambda>".into()),
-            next: None,
-            func: None,
             environ: Some(environ),
             block_self: Some(vm.getself()?),
-            fast_op: None,
-            inline_attr: None,
+            ..RProc::default()
         }),
         object_id: u64::MAX.into(),
         singleton_class: RefCell::new(None),
@@ -2787,18 +2782,13 @@ pub(crate) fn op_block(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let val = RObject {
         tt: RType::Proc,
         value: RValue::Proc(RProc {
-            is_lambda: false,
             return_target: Some(vm.return_target()),
             irep,
             is_rb_func: true,
-            is_fnblock: false,
             sym_id: Some("<block>".into()),
-            next: None,
-            func: None,
             environ: Some(environ),
             block_self: Some(vm.getself()?),
-            fast_op: None,
-            inline_attr: None,
+            ..RProc::default()
         }),
         object_id: u64::MAX.into(),
         singleton_class: RefCell::new(None),
@@ -2814,18 +2804,9 @@ pub(crate) fn op_method(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let val = RObject {
         tt: super::value::RType::Proc,
         value: super::value::RValue::Proc(super::value::RProc {
-            is_lambda: false,
-            return_target: None,
             irep,
             is_rb_func: true,
-            is_fnblock: false,
-            sym_id: None,
-            next: None,
-            func: None,
-            environ: None,
-            block_self: None,
-            fast_op: None,
-            inline_attr: None,
+            ..RProc::default()
         }),
         object_id: u64::MAX.into(),
         singleton_class: RefCell::new(None),
@@ -3086,18 +3067,10 @@ pub(crate) fn op_tclass(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 
 fn method_from_irep(vm: &VM, index: usize, sym: RSym) -> RProc {
     RProc {
-        is_lambda: false,
-        return_target: None,
         irep: Some(vm.current_irep.reps[index].clone()),
         is_rb_func: true,
-        is_fnblock: false,
         sym_id: Some(sym),
-        next: None,
-        func: None,
-        environ: None,
-        block_self: None,
-        fast_op: None,
-        inline_attr: None,
+        ..RProc::default()
     }
 }
 
