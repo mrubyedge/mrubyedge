@@ -58,7 +58,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         "index",
         Box::new(mrb_string_index),
     );
-    mrb_define_cmethod(vm, string_class.clone(), "ord", Box::new(mrb_string_ord));
     mrb_define_cmethod(
         vm,
         string_class.clone(),
@@ -146,18 +145,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
     mrb_define_cmethod(
         vm,
         string_class.clone(),
-        "bytes",
-        Box::new(mrb_string_bytes),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "chars",
-        Box::new(mrb_string_chars),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
         "upcase",
         Box::new(mrb_string_upcase),
     );
@@ -191,18 +178,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
     mrb_define_cmethod(
         vm,
         string_class.clone(),
-        "bytesize",
-        Box::new(mrb_string_size),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "length",
-        Box::new(mrb_string_size),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
         "inspect",
         Box::new(mrb_string_inspect),
     );
@@ -227,6 +202,11 @@ pub(crate) fn initialize_string(vm: &mut VM) {
     mrb_define_cmethod(vm, string_class.clone(), "<<", Box::new(append));
     mrb_define_cmethod(vm, string_class.clone(), "clear", Box::new(clear));
     mrb_define_cmethod(vm, string_class.clone(), "empty?", Box::new(empty));
+    mrb_define_cmethod(vm, string_class.clone(), "length", Box::new(mrb_string_size));
+    mrb_define_cmethod(vm, string_class.clone(), "bytesize", Box::new(bytesize));
+    mrb_define_cmethod(vm, string_class.clone(), "bytes", Box::new(bytes));
+    mrb_define_cmethod(vm, string_class.clone(), "chars", Box::new(chars));
+    mrb_define_cmethod(vm, string_class.clone(), "ord", Box::new(ord));
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
@@ -358,10 +338,22 @@ fn test_mrb_string_unpack() {
     }
 }
 
-fn mrb_string_size(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+fn mrb_string_size(vm: &mut VM, _: &[Value]) -> ResultValue {
     let this = vm.getself()?;
-    let value: Vec<u8> = this.as_ref().try_into()?;
-    Ok(RObject::integer_rc(value.len() as i64))
+    let RValue::String(s, utf8) = &this.value else {
+        return Err(Error::TypeMismatch);
+    };
+    let bytes = s.borrow();
+    if !utf8.get() || bytes.is_ascii() {
+        return Ok(RObject::integer_rc(bytes.len() as i64));
+    }
+    let mut n = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        i += width(&bytes[i..], utf8.get());
+        n += 1;
+    }
+    Ok(RObject::integer_rc(n))
 }
 
 fn mrb_string_slice(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -615,15 +607,6 @@ fn mrb_string_include(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
     let this: String = vm.getself()?.as_ref().try_into()?;
     let search: String = args[0].as_ref().try_into()?;
     Ok(RObject::boolean_rc(this.contains(&search)))
-}
-
-fn mrb_string_bytes(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: Vec<u8> = vm.getself()?.as_ref().try_into()?;
-    let result: Vec<Rc<RObject>> = this
-        .into_iter()
-        .map(|b| RObject::integer_rc(b as i64))
-        .collect();
-    Ok(Rc::new(RObject::array(result)))
 }
 
 /// Returns an array of characters.
@@ -892,4 +875,46 @@ fn clear(vm: &mut VM, _: &[Value]) -> ResultValue {
 fn empty(vm: &mut VM, _: &[Value]) -> ResultValue {
     let this = vm.getself()?;
     Ok(RObject::boolean_rc(borrowed_bytes(&this)?.is_empty()))
+}
+
+fn bytesize(vm: &mut VM, _: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    Ok(RObject::integer_rc(borrowed_bytes(&this)?.len() as i64))
+}
+
+fn chars(vm: &mut VM, _: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    let bytes = data(&this)?;
+    let utf8 = this.string_is_utf8()?;
+    Ok(RObject::array(
+        boundaries(&bytes, utf8)
+            .windows(2)
+            .map(|p| string(bytes[p[0]..p[1]].to_vec(), utf8))
+            .collect(),
+    )
+    .to_refcount_assigned())
+}
+
+fn bytes(vm: &mut VM, _: &[Value]) -> ResultValue {
+    Ok(RObject::array(
+        data(&*vm.getself()?)?
+            .into_iter()
+            .map(|b| RObject::integer_rc(b as i64))
+            .collect(),
+    )
+    .to_refcount_assigned())
+}
+
+fn ord(vm: &mut VM, _: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    let bytes = borrowed_bytes(&this)?;
+    let first = *bytes
+        .first()
+        .ok_or_else(|| Error::ArgumentError("empty string".into()))?;
+    let n = width(&bytes, this.string_is_utf8()?);
+    let cp = std::str::from_utf8(&bytes[..n])
+        .ok()
+        .and_then(|s| s.chars().next())
+        .map_or(first as u32, |c| c as u32);
+    Ok(RObject::integer_rc(i64::from(cp)))
 }
