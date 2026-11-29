@@ -1,11 +1,6 @@
-use super::numeric;
-use super::numeric::arg;
-use super::numeric::as_float;
-use super::numeric::as_integer;
-use super::numeric::checked_integer;
-use super::numeric::float_value;
 use std::rc::Rc;
 
+use super::numeric::{self, arg, as_float, as_integer, checked_integer, float_value};
 use crate::Error;
 use crate::yamrb::helpers::{mrb_define_cmethod, mrb_define_cmethod_fast};
 
@@ -19,10 +14,6 @@ pub(crate) fn initialize_float(vm: &mut VM) {
         vm.define_standard_class_with_superclass("Float", vm.get_class_by_name("Numeric"));
     mrb_define_cmethod(vm, float_class.clone(), "to_i", Box::new(mrb_float_to_i));
     mrb_define_cmethod(vm, float_class.clone(), "to_f", Box::new(mrb_float_to_f));
-    mrb_define_cmethod(vm, float_class.clone(), "+", Box::new(mrb_float_add));
-    mrb_define_cmethod(vm, float_class.clone(), "-", Box::new(mrb_float_sub));
-    mrb_define_cmethod(vm, float_class.clone(), "*", Box::new(mrb_float_mul));
-    mrb_define_cmethod(vm, float_class.clone(), "/", Box::new(mrb_float_div));
     mrb_define_cmethod(vm, float_class.clone(), "+@", Box::new(mrb_float_positive));
     mrb_define_cmethod(vm, float_class.clone(), "-@", Box::new(mrb_float_negative));
     mrb_define_cmethod_fast(
