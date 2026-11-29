@@ -291,53 +291,20 @@ fn mrb_enumerable_sort_by(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObjec
 }
 
 // Enumerable#max: Returns the maximum element
-fn mrb_enumerable_max(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let array = mrb_funcall(vm, Some(this), "to_a", &[])?;
-    let collected: Vec<Rc<RObject>> = array.as_ref().try_into()?;
-
-    if collected.is_empty() {
-        return Ok(RObject::nil_rc());
-    }
-
-    let mut max = collected[0].clone();
-    for elem in collected.iter().skip(1) {
-        let args = vec![elem.clone()];
-        let cmp: i64 = mrb_funcall(vm, Some(max.clone()), "<=>", &args)?
-            .as_ref()
-            .try_into()?;
-        if cmp < 0 {
-            max = elem.clone();
-        }
-    }
-    Ok(max)
+fn mrb_enumerable_max(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
+    extreme(vm, std::cmp::Ordering::Greater)
 }
 
 // Enumerable#min: Returns the minimum element
-fn mrb_enumerable_min(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let array = mrb_funcall(vm, Some(this), "to_a", &[])?;
-    let collected: Vec<Rc<RObject>> = array.as_ref().try_into()?;
-
-    if collected.is_empty() {
-        return Ok(RObject::nil_rc());
-    }
-
-    let mut min = collected[0].clone();
-    for elem in collected.iter().skip(1) {
-        let args = vec![elem.clone()];
-        let cmp: i64 = mrb_funcall(vm, Some(min.clone()), "<=>", &args)?
-            .as_ref()
-            .try_into()?;
-        if cmp > 0 {
-            min = elem.clone();
-        }
-    }
-    Ok(min)
+fn mrb_enumerable_min(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
+    extreme(vm, std::cmp::Ordering::Less)
 }
 
 // Enumerable#minmax: Returns a two-element array containing the minimum and maximum
-fn mrb_enumerable_minmax(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+fn mrb_enumerable_minmax(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let this = vm.getself()?;
     let array = mrb_funcall(vm, Some(this), "to_a", &[])?;
     let collected: Vec<Rc<RObject>> = array.as_ref().try_into()?;
@@ -351,20 +318,12 @@ fn mrb_enumerable_minmax(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObjec
     let mut min = collected[0].clone();
     let mut max = collected[0].clone();
 
+    let block = vm.native_block.clone();
     for elem in collected.iter().skip(1) {
-        let args = vec![elem.clone()];
-        let cmp_min: i64 = mrb_funcall(vm, Some(min.clone()), "<=>", &args)?
-            .as_ref()
-            .try_into()?;
-        if cmp_min > 0 {
+        if super::collection::compare(vm, elem, &min, block.as_ref())?.is_lt() {
             min = elem.clone();
         }
-
-        let args = vec![elem.clone()];
-        let cmp_max: i64 = mrb_funcall(vm, Some(max.clone()), "<=>", &args)?
-            .as_ref()
-            .try_into()?;
-        if cmp_max < 0 {
+        if super::collection::compare(vm, elem, &max, block.as_ref())?.is_gt() {
             max = elem.clone();
         }
     }
@@ -443,4 +402,21 @@ fn sort_with<T: Clone>(
         width *= 2;
     }
     Ok(())
+}
+
+fn extreme(vm: &mut VM, order: std::cmp::Ordering) -> Result<Rc<RObject>, Error> {
+    let this = vm.getself()?;
+    let block = vm.native_block.clone();
+    let array = mrb_funcall(vm, Some(this), "to_a", &[])?;
+    let items: Vec<Rc<RObject>> = array.as_ref().try_into()?;
+    let mut iter = items.into_iter();
+    let Some(mut result) = iter.next() else {
+        return Ok(RObject::nil_rc());
+    };
+    for item in iter {
+        if super::collection::compare(vm, &item, &result, block.as_ref())? == order {
+            result = item;
+        }
+    }
+    Ok(result)
 }
