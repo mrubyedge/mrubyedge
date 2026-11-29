@@ -1498,6 +1498,16 @@ pub(crate) fn do_op_send_with_id(
         && k == 0
         && blk_index.is_none()
     {
+        if recv_index != 0 && !via_method_missing {
+            super::prelude::module::check_visible(
+                vm,
+                &owner_module,
+                &method_id.name,
+                &recv,
+                matches!(vm.current_irep.code[site].code, OpCode::GETIDX0),
+            )?;
+        }
+
         if let Some(attr) = &method.inline_attr {
             if try_inline_attr(vm, &recv, attr, a as usize, n, block_index) {
                 vm.attr_inline_hits.set(vm.attr_inline_hits.get() + 1);

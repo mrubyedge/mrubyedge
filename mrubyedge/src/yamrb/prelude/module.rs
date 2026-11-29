@@ -563,3 +563,35 @@ fn module_function(vm: &mut VM, args: &[Value]) -> ResultValue {
     }
     Ok(recv)
 }
+
+pub(crate) fn check_visible(
+    vm: &mut VM,
+    owner: &Rc<RModule>,
+    name: &str,
+    recv: &Value,
+    operator: bool,
+) -> Result<(), Error> {
+    let vis = owner.method_visibility(name);
+    if !matches!(vis, Visibility::Private | Visibility::Protected) {
+        return Ok(());
+    }
+    let caller = vm.getself()?;
+    if operator && caller.same_identity(recv) {
+        return Ok(());
+    }
+    if vis == Visibility::Protected && super::object::mrb_is_a(vm, caller, owner.clone()) {
+        return Ok(());
+    }
+    let vis = if vis == Visibility::Private {
+        "private"
+    } else {
+        "protected"
+    };
+    Err(Error::TaggedError(
+        "NoMethodError".into(),
+        format!(
+            "{vis} method '{name}' called for {}",
+            recv.get_class(vm).full_name()
+        ),
+    ))
+}

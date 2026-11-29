@@ -65,6 +65,7 @@ pub(crate) fn initialize_object(vm: &mut VM) {
 
 pub(crate) fn initialize_kernel(vm: &mut VM) {
     let object_class = vm.define_module("Kernel", None);
+    mrb_define_cmethod(vm, object_class.clone(), "respond_to_missing?", Box::new(mrb_object_nil_p));
     mrb_define_cmethod(vm, object_class.clone(), "send", Box::new(object_send));
     mrb_define_cmethod(vm, object_class.clone(), "__send__", Box::new(object_send));
     vm.object_class.mixed_in_modules.borrow_mut().push(object_class.clone());
@@ -497,9 +498,7 @@ fn mrb_object_is_a(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Err
         RValue::Class(c) => mrb_is_a(vm, obj, c.clone()),
         RValue::Module(m) => mrb_is_a(vm, obj, m.clone()),
         _ => {
-            return Err(Error::ArgumentError(
-                "Object#is_a? expects a Class or Module".to_string(),
-            ));
+            return Err(Error::TypeMismatch);
         }
     };
     Ok(RObject::boolean_rc(is_a))
@@ -528,11 +527,38 @@ fn mrb_object_loop(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Err
 }
 
 fn mrb_object_respond_to(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let method_name: String = args[0].as_ref().try_into()?;
-    let obj = vm.getself()?;
-    let klass = obj.singleton_or_this_class(vm);
-    let has_method = resolve_method(&klass, &method_name).is_some();
-    Ok(RObject::boolean_rc(has_method))
+    super::module::arity(args.len(), 1, 2)?;
+    let name = args[0].intern()?;
+    let recv = vm.getself()?;
+    let cls = recv.singleton_or_this_class(vm);
+    let private = args.get(1).is_some_and(|v| v.is_truthy());
+    if let Some((owner, method)) = resolve_method(&cls, &name.name) {
+        if method.unimplemented {
+            return Ok(RObject::boolean_rc(false));
+        }
+        match owner.method_visibility(&name.name) {
+            Visibility::Public => return Ok(RObject::boolean_rc(true)),
+            _ if private => return Ok(RObject::boolean_rc(true)),
+            _ => {}
+        }
+    }
+    if resolve_method(&cls, "respond_to_missing?").is_none() {
+        return Ok(RObject::boolean_rc(false));
+    }
+    Ok(RObject::boolean_rc(
+        mrb_funcall(
+            vm,
+            Some(recv),
+            "respond_to_missing?",
+            &[
+                RObject::symbol(name).to_refcount_assigned(),
+                args.get(1)
+                    .cloned()
+                    .unwrap_or_else(|| RObject::boolean_rc(false)),
+            ],
+        )?
+        .is_truthy(),
+    ))
 }
 
 fn mrb_object_public_send(vm: &mut VM, args: &[Value]) -> ResultValue {
@@ -560,7 +586,7 @@ fn mrb_object_method_missing(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<ROb
 }
 
 pub fn mrb_is_a(vm: &mut VM, obj: Rc<RObject>, class: impl AsModule) -> bool {
-    let obj_class = obj.get_class(vm);
+    let obj_class = obj.singleton_or_this_class(vm);
     let target_module = class.as_module();
     for module in build_lookup_chain(&obj_class).iter() {
         if Rc::ptr_eq(module, &target_module) {
