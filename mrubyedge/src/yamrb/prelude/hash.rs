@@ -119,40 +119,19 @@ fn mrb_hash_set_index_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObje
     mrb_hash_set_index(this, key, value)
 }
 
-pub fn mrb_hash_set_index(
-    this: Rc<RObject>,
-    key: Rc<RObject>,
-    value: Rc<RObject>,
-) -> Result<Rc<RObject>, Error> {
-    let hash = match &this.value {
-        RValue::Hash(a) => a,
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#[] must called on a hash".to_string(),
-            ));
-        }
-    };
-    let mut hash = hash.borrow_mut();
-    let hashed = key.as_hash_key()?;
-    hash.insert(hashed, (key.clone(), value.clone()));
-    Ok(value.clone())
+pub fn mrb_hash_set_index(this: Value, key: Value, value: Value) -> ResultValue {
+    let code = key.as_hash_key()?;
+    this.hash_borrow_mut()?
+        .insert(code, (stored_key(key), value.clone()));
+    Ok(value)
 }
 
-pub fn mrb_hash_delete(this: Rc<RObject>, key: Rc<RObject>) -> Result<Rc<RObject>, Error> {
-    let hash = match &this.value {
-        RValue::Hash(a) => a,
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#delete must called on a hash".to_string(),
-            ));
-        }
-    };
-    let mut hash = hash.borrow_mut();
-    let hashed = key.as_hash_key()?;
-    match hash.remove(&hashed) {
-        Some((_, value)) => Ok(value.clone()),
-        None => Ok(RObject::nil_rc()),
-    }
+pub fn mrb_hash_delete(this: Value, key: Value) -> ResultValue {
+    Ok(this
+        .hash_borrow_mut()?
+        .remove(&key.as_hash_key()?)
+        .map(|p| p.1)
+        .unwrap_or_else(RObject::nil_rc))
 }
 
 fn mrb_hash_delete_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -529,4 +508,19 @@ fn initialize(vm: &mut VM, args: &[Value]) -> ResultValue {
     h.default_proc = block;
     drop(h);
     Ok(this)
+}
+
+fn stored_key(key: Value) -> Value {
+    if let RValue::String(bytes, utf8) = &key.value
+        && !key.is_frozen()
+    {
+        let copy = RObject::string_from_vec(bytes.borrow().clone());
+        if let RValue::String(_, flag) = &copy.value {
+            flag.set(utf8.get());
+        }
+        copy.freeze();
+        copy.to_refcount_assigned()
+    } else {
+        key
+    }
 }
