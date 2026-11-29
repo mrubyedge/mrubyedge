@@ -19,6 +19,7 @@ pub fn run(file: &str, test: &str) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", test, "--nocapture"])
         .env("MRUBYEDGE_SPEC_CHILD", test)
+        .env("MRUBYEDGE_SPEC_MRBC", compiler())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .spawn()
@@ -45,12 +46,48 @@ fn eval(vm: &mut VM, source: &str, label: &str) {
             .compile(source)
             .unwrap_or_else(|e| panic!("{label}: compile failed: {e:?}"))
     };
-    let mut rite = mrubyedge::rite::load(&binary).unwrap();
+    execute_binary(vm, &binary, label);
+}
+
+fn execute_binary(vm: &mut VM, binary: &[u8], label: &str) {
+    let mut rite = mrubyedge::rite::load(binary).unwrap();
     events::phase("execute", label);
     vm.eval_rite(&mut rite).unwrap_or_else(|e| {
         events::phase("runtime_error", label);
         panic!("{label}: {e}; backtrace: {:?}", vm.backtrace())
     });
+}
+
+fn compiler() -> &'static std::path::Path {
+    static COMPILER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    COMPILER.get_or_init(|| {
+        std::env::var_os("MRUBYEDGE_SPEC_MRBC")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                let output = Command::new("python3")
+                    .arg(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../scripts/mruby_spec_compiler.py"
+                    ))
+                    .stderr(Stdio::inherit())
+                    .output()
+                    .expect("locate the upstream compiler");
+                assert!(output.status.success(), "build the pinned spec compiler");
+                std::path::PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
+            })
+    })
+}
+
+fn compile_upstream(source: &str, filename: &str) -> Vec<u8> {
+    let dir = tempfile::tempdir().expect("temporary compiler directory");
+    std::fs::write(dir.path().join(filename), source).unwrap();
+    let status = Command::new(compiler())
+        .current_dir(dir.path())
+        .args(["-g", "-o", "spec.mrb", filename])
+        .status()
+        .expect("execute mrbc");
+    assert!(status.success(), "{filename}: compile failed");
+    std::fs::read(dir.path().join("spec.mrb")).unwrap()
 }
 
 fn execute(file: &str) {
@@ -61,11 +98,9 @@ fn execute(file: &str) {
         .join("tests/mruby_spec/upstream/t")
         .join(file);
     let source = std::fs::read_to_string(path).unwrap();
-    eval(
-        &mut vm,
-        &format!("{source}\n$spec_completed = true\n"),
-        file,
-    );
+    events::phase("compile", file);
+    let binary = compile_upstream(&format!("{source}\n$spec_completed = true\n"), file);
+    execute_binary(&mut vm, &binary, file);
     events::phase("returned", file);
     assert!(
         vm.globals
