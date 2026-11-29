@@ -1247,64 +1247,34 @@ fn try_fast_op(
         _ => return None,
     };
 
-    let order = |a: f64, b: f64| -> i64 {
-        if a < b {
-            -1
-        } else if a > b {
-            1
-        } else {
-            0
-        }
-    };
-    let spaceship = || -> Option<i64> {
-        match (recv_i, recv_f, arg_i, arg_f) {
-            (Some(a), None, Some(b), None) => Some(if a < b {
-                -1
-            } else if a > b {
-                1
-            } else {
-                0
-            }),
-            (None, Some(a), None, Some(b)) => Some(order(a, b)),
-            (Some(a), None, None, Some(b)) => Some(order(a as f64, b)),
-            (None, Some(a), Some(b), None) => Some(order(a, b as f64)),
-            _ => None,
-        }
-    };
-
-    let result: Result<Rc<RObject>, Error> = match op {
-        FastOp::Operator(op) => op.apply(recv, vm.current_regs()[a + 1].as_deref()?),
+    let arg = vm.current_regs()[a + 1].as_ref()?.clone();
+    let result = match op {
+        FastOp::Operator(op) => op.apply(recv, &arg),
         FastOp::IntMod => {
-            let (Some(a), Some(b)) = (recv_i, arg_i) else {
-                return None;
-            };
-            if b == 0 {
-                return None;
-            }
-            Ok(RObject::integer_rc(a % b))
+            let (a, b) = (recv_i?, arg_i?);
+            numeric::integer_mod(a, b).map(RObject::integer_rc)
         }
-        FastOp::IntPow => {
-            // Overflow panics in debug and wraps in release, same as the native.
-            let base = recv_i?;
-            match (arg_i, arg_f) {
-                (Some(exp), _) if exp >= 0 => Ok(RObject::integer_rc(base.pow(exp as u32))),
-                (Some(exp), _) => Ok(Rc::new(RObject::float((base as f64).powf(exp as f64)))),
-                (None, Some(exp)) => Ok(Rc::new(RObject::float((base as f64).powf(exp)))),
-                (None, None) => return None,
-            }
-        }
-        FastOp::FloatPow => {
-            let base = recv_f?;
-            let exp = arg_f.or_else(|| arg_i.map(|i| i as f64))?;
-            Ok(RObject::float(base.powf(exp)).to_refcount_assigned())
-        }
-        FastOp::NumCmp => Ok(RObject::integer_rc(spaceship()?)),
-        // Integer and Float are never equal across kinds; mixed pairs fall back.
-        FastOp::NumNe => match (recv_i, recv_f, arg_i, arg_f) {
-            (Some(a), None, Some(b), None) => Ok(RObject::boolean_rc(a != b)),
-            (None, Some(a), None, Some(b)) => Ok(RObject::boolean_rc(a != b)),
+        FastOp::IntPow => match (recv_i?, arg_i, arg_f) {
+            (base, Some(exp), _) => numeric::integer_pow(base, exp),
+            (base, _, Some(exp)) => Ok(numeric::float_value((base as f64).powf(exp))),
             _ => return None,
         },
+        FastOp::FloatPow => {
+            let exp = arg_f.or_else(|| arg_i.map(|i| i as f64))?;
+            Ok(numeric::float_value(recv_f?.powf(exp)))
+        }
+        FastOp::NumCmp => Ok(numeric::spaceship(&recv.value, &arg.value)),
+        FastOp::NumNe => {
+            // A redefined == must be asked even when != itself is still native.
+            if recv_i.is_some() != arg_i.is_some()
+                || !numeric_operator_pristine(vm, recv, NumericOp::Eq)
+            {
+                return None;
+            }
+            Ok(RObject::boolean_rc(
+                numeric::compare(&recv.value, &arg.value) != Some(std::cmp::Ordering::Equal),
+            ))
+        }
     };
     // Counts inline handlings only; fall-throughs returned None above.
     vm.fast_native_hits.set(vm.fast_native_hits.get() + 1);
