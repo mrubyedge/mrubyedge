@@ -18,7 +18,11 @@ regex = { version = "1.12.2", default-features = false, features = [
 ], optional = true }
 simple_endian = "0.3.3"
 
+[build-dependencies]
+mruby-compiler2-sys = { version = "0.5.0", default-features = false }
+
 [dev-dependencies]
+tempfile = "3"
 serde_json = "1"
 criterion = "0.5.1"
 fnv = "1.0.7"

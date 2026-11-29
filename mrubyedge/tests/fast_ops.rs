@@ -3,10 +3,6 @@ extern crate mrubyedge;
 mod helpers;
 use helpers::*;
 
-// NOTE: expected values here mirror the EXISTING native implementations
-// (e.g. Integer#% is Rust's truncated i64 remainder, not floored modulo);
-// the fast path must be indistinguishable from the natives it replaces.
-
 #[test]
 fn fast_int_mod_matches_native_test() {
     let code = "
@@ -19,8 +15,7 @@ fn fast_int_mod_matches_native_test() {
     let arr: Vec<std::rc::Rc<mrubyedge::yamrb::value::RObject>> =
         result.as_ref().try_into().unwrap();
     let vals: Vec<i64> = arr.iter().map(|r| r.as_ref().try_into().unwrap()).collect();
-    // truncated (Rust i64) remainder, same as the native mrb_integer_mod
-    assert_eq!(vals, vec![-1, 1, 1, 0]);
+    assert_eq!(vals, vec![2, -2, 1, 0]);
 }
 
 #[test]
@@ -106,10 +101,7 @@ fn fast_ne_matches_native_test() {
 }
 
 #[test]
-fn fast_ne_mixed_kinds_follow_structural_rule_test() {
-    // Object#!= compares ValueEquality, where Integer and Float are never
-    // equal across kinds: 1 != 1.0 is true even though the values match.
-    // Mixed pairs are NOT fast-pathed, so the native produces them.
+fn fast_ne_compares_integer_and_float_values_test() {
     let code = "
     [(1 != 1.0), (1.0 != 1), (1 != 1.5)]
     ";
@@ -120,7 +112,7 @@ fn fast_ne_mixed_kinds_follow_structural_rule_test() {
     let arr: Vec<std::rc::Rc<mrubyedge::yamrb::value::RObject>> =
         result.as_ref().try_into().unwrap();
     let vals: Vec<bool> = arr.iter().map(|r| r.as_ref().try_into().unwrap()).collect();
-    assert_eq!(vals, vec![true, true, true]);
+    assert_eq!(vals, vec![false, false, true]);
 }
 
 #[test]
@@ -206,7 +198,7 @@ fn mixed_kind_ne_does_not_hit_fast_path_test() {
     let before = vm.fast_native_hits.get();
     let result = vm.run().unwrap();
     let b: bool = result.as_ref().try_into().unwrap();
-    assert!(b);
+    assert!(!b);
     // mixed kinds fall back to the native Object#!=
     assert_eq!(vm.fast_native_hits.get() - before, 1);
 }
@@ -262,16 +254,12 @@ fn fast_spaceship_fallthrough_incompatible_test() {
     let binary = mrbc_compile("fast_fallthrough_cmp_str", code);
     let mut rite = mrubyedge::rite::load(&binary).unwrap();
     let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
-    assert!(
-        vm.run().is_err(),
-        "1 <=> 'a' must keep its native ArgumentError"
-    );
+    assert!(vm.run().unwrap().is_nil());
 }
 
 #[test]
 fn fast_mod_float_divisor_keeps_native_coercion_test() {
-    // A Float divisor is not fast-pathed; the native truncates it to i64
-    // (3.5 -> 3) exactly as before.
+    // A Float divisor promotes the operands in the native implementation.
     let code = "
     def op(x)
       10 % x
@@ -285,8 +273,10 @@ fn fast_mod_float_divisor_keeps_native_coercion_test() {
     let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
     let before = vm.fast_native_hits.get();
     let result = vm.run().unwrap();
-    let i: i64 = result.as_ref().try_into().unwrap();
-    assert_eq!(i, 1);
+    assert_eq!(
+        result.as_eq_value(),
+        mrubyedge::yamrb::value::ValueEquality::Float(3.0)
+    );
     assert_eq!(vm.fast_native_hits.get() - before, 1);
 }
 
@@ -304,10 +294,7 @@ fn fast_ne_fallthrough_non_numeric_test() {
 }
 
 #[test]
-#[should_panic(expected = "divisor of zero")]
-fn fast_mod_by_zero_behaves_as_before_test() {
-    // The fast arm declines a zero divisor so the native path panics on
-    // `%0` exactly as it always did.
+fn fast_mod_by_zero_raises_ruby_exception_test() {
     let code = "
     def op(x)
       1 % x
@@ -319,13 +306,16 @@ fn fast_mod_by_zero_behaves_as_before_test() {
     let binary = mrbc_compile("fast_mod_zero", code);
     let mut rite = mrubyedge::rite::load(&binary).unwrap();
     let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
-    vm.run().unwrap();
+    let error = vm.run().unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<mrubyedge::Error>(),
+        Some(&mrubyedge::Error::ZeroDivisionError)
+    );
 }
 
 #[test]
 fn fast_spaceship_fallthrough_strings_test() {
-    // String pairs are not numeric: they fall through to Object#<=>'s
-    // String arm.
+    // String pairs dispatch String#<=>.
     let code = "['a' <=> 'b', 'b' <=> 'a', 'a' <=> 'a']";
     let binary = mrbc_compile("fast_fallthrough_cmp_strs", code);
     let mut rite = mrubyedge::rite::load(&binary).unwrap();

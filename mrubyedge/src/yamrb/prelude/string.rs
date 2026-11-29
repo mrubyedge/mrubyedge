@@ -15,6 +15,7 @@ use super::array::mrb_array_push;
 // Initializes String class and its methods.
 pub(crate) fn initialize_string(vm: &mut VM) {
     let string_class = vm.define_standard_class("String");
+    super::module::mrb_include_module(&string_class, vm.get_module_by_name("Comparable")).unwrap();
 
     mrb_define_class_cmethod(vm, string_class.clone(), "new", Box::new(mrb_string_new));
 

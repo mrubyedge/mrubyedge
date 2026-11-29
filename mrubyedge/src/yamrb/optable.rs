@@ -1,4 +1,3 @@
-use super::prelude::object::mrb_object_is_equal;
 use std::cell::Cell;
 use std::cell::RefCell;
 
@@ -7,6 +6,7 @@ use std::rc::Rc;
 use crate::Error;
 use crate::rite::insn::{Fetched, OpCode};
 
+use super::prelude::numeric::{self, NumericOp};
 use super::value::RHashMap;
 use super::{helpers::mrb_funcall, value::*, vm::*};
 
@@ -344,37 +344,39 @@ pub(crate) fn consume_expr(
             op_blkpush(vm, operand)?;
         }
         ADD => {
-            op_add(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Add)?;
         }
         ADDI => {
-            op_addi(vm, operand)?;
+            let (a, imm) = operand.as_bb()?;
+            immediate_op(vm, a as usize, i64::from(imm), NumericOp::Add)?;
         }
         SUB => {
-            op_sub(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Sub)?;
         }
         SUBI => {
-            op_subi(vm, operand)?;
+            let (a, imm) = operand.as_bb()?;
+            immediate_op(vm, a as usize, i64::from(imm), NumericOp::Sub)?;
         }
         MUL => {
-            op_mul(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Mul)?;
         }
         DIV => {
-            op_div(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Div)?;
         }
         EQ => {
-            op_eq(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Eq)?;
         }
         LT => {
-            op_lt(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Lt)?;
         }
         LE => {
-            op_le(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Le)?;
         }
         GT => {
-            op_gt(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Gt)?;
         }
         GE => {
-            op_ge(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Ge)?;
         }
         ARRAY => {
             op_array(vm, operand)?;
@@ -519,10 +521,12 @@ pub(crate) fn consume_expr(
             op_retfalse(vm, operand)?;
         }
         ADDILV => {
-            op_addilv(vm, operand)?;
+            let (a, _, imm) = operand.as_bbb()?;
+            immediate_op(vm, a as usize, i64::from(imm), NumericOp::Add)?;
         }
         SUBILV => {
-            op_subilv(vm, operand)?;
+            let (a, _, imm) = operand.as_bbb()?;
+            immediate_op(vm, a as usize, i64::from(imm), NumericOp::Sub)?;
         }
         _ => {
             unimplemented!("{:?}: Not supported yet", code)
@@ -1236,63 +1240,34 @@ fn try_fast_op(
         _ => return None,
     };
 
-    let order = |a: f64, b: f64| -> i64 {
-        if a < b {
-            -1
-        } else if a > b {
-            1
-        } else {
-            0
-        }
-    };
-    let spaceship = || -> Option<i64> {
-        match (recv_i, recv_f, arg_i, arg_f) {
-            (Some(a), None, Some(b), None) => Some(if a < b {
-                -1
-            } else if a > b {
-                1
-            } else {
-                0
-            }),
-            (None, Some(a), None, Some(b)) => Some(order(a, b)),
-            (Some(a), None, None, Some(b)) => Some(order(a as f64, b)),
-            (None, Some(a), Some(b), None) => Some(order(a, b as f64)),
-            _ => None,
-        }
-    };
-
-    let result: Result<Rc<RObject>, Error> = match op {
+    let arg = vm.current_regs()[a + 1].as_ref()?.clone();
+    let result = match op {
+        FastOp::Operator(op) => op.apply(recv, &arg),
         FastOp::IntMod => {
-            let (Some(a), Some(b)) = (recv_i, arg_i) else {
-                return None;
-            };
-            if b == 0 {
-                return None;
-            }
-            Ok(RObject::integer_rc(a % b))
+            let (a, b) = (recv_i?, arg_i?);
+            numeric::integer_mod(a, b).map(RObject::integer_rc)
         }
-        FastOp::IntPow => {
-            // Overflow panics in debug and wraps in release, same as the native.
-            let base = recv_i?;
-            match (arg_i, arg_f) {
-                (Some(exp), _) if exp >= 0 => Ok(RObject::integer_rc(base.pow(exp as u32))),
-                (Some(exp), _) => Ok(Rc::new(RObject::float((base as f64).powf(exp as f64)))),
-                (None, Some(exp)) => Ok(Rc::new(RObject::float((base as f64).powf(exp)))),
-                (None, None) => return None,
-            }
-        }
-        FastOp::FloatPow => {
-            let base = recv_f?;
-            let exp = arg_f.or_else(|| arg_i.map(|i| i as f64))?;
-            Ok(RObject::float(base.powf(exp)).to_refcount_assigned())
-        }
-        FastOp::NumCmp => Ok(RObject::integer_rc(spaceship()?)),
-        // Integer and Float are never equal across kinds; mixed pairs fall back.
-        FastOp::NumNe => match (recv_i, recv_f, arg_i, arg_f) {
-            (Some(a), None, Some(b), None) => Ok(RObject::boolean_rc(a != b)),
-            (None, Some(a), None, Some(b)) => Ok(RObject::boolean_rc(a != b)),
+        FastOp::IntPow => match (recv_i?, arg_i, arg_f) {
+            (base, Some(exp), _) => numeric::integer_pow(base, exp),
+            (base, _, Some(exp)) => Ok(numeric::float_value((base as f64).powf(exp))),
             _ => return None,
         },
+        FastOp::FloatPow => {
+            let exp = arg_f.or_else(|| arg_i.map(|i| i as f64))?;
+            Ok(numeric::float_value(recv_f?.powf(exp)))
+        }
+        FastOp::NumCmp => Ok(numeric::spaceship(&recv.value, &arg.value)),
+        FastOp::NumNe => {
+            // A redefined == must be asked even when != itself is still native.
+            if recv_i.is_some() != arg_i.is_some()
+                || !numeric_operator_pristine(vm, recv, NumericOp::Eq)
+            {
+                return None;
+            }
+            Ok(RObject::boolean_rc(
+                numeric::compare(&recv.value, &arg.value) != Some(std::cmp::Ordering::Equal),
+            ))
+        }
     };
     // Counts inline handlings only; fall-throughs returned None above.
     vm.fast_native_hits.set(vm.fast_native_hits.get() + 1);
@@ -2247,253 +2222,59 @@ pub(crate) fn op_blkpush(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn op_add(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.take_current_regs(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => RObject::integer_rc(n1 + n2),
-        (RValue::Float(n1), RValue::Float(n2)) => Rc::new(RObject::float(n1 + n2)),
-        (RValue::Integer(n1), RValue::Float(n2)) => Rc::new(RObject::float(*n1 as f64 + n2)),
-        (RValue::Float(n1), RValue::Integer(n2)) => Rc::new(RObject::float(n1 + *n2 as f64)),
-        (RValue::String(n1, _), RValue::String(n2, _)) => {
-            let mut bytes = n1.borrow().to_vec();
-            bytes.extend_from_slice(&n2.borrow());
-            Rc::new(RObject::string_from_vec(bytes))
-        }
-        _ => {
-            let args = vec![val2.clone()];
-            mrb_funcall(vm, Some(val1.clone()), "+", &args)?
-        }
+/// Cache the resolved method for each immediate numeric class and operator.
+fn numeric_operator_pristine(vm: &mut VM, recv: &Rc<RObject>, op: NumericOp) -> bool {
+    let kind = match recv.value {
+        RValue::Integer(_) => 0,
+        RValue::Float(_) => 1,
+        _ => return false,
     };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_addi(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let (a, b) = operand.as_bb()?;
-    let a = a as usize;
-    let receiver = vm.take_current_regs(a)?;
-    let immediate = b as i64;
-    let result = match &receiver.value {
-        RValue::Integer(n) => RObject::integer_rc(*n + immediate).with_assigned_object_id(),
-        RValue::Float(n) => RObject::float(n + immediate as f64).to_refcount_assigned(),
-        _ => mrb_funcall(vm, Some(receiver), "+", &[RObject::integer_rc(immediate)])?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_sub(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.take_current_regs(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => {
-            RObject::integer(n1 - n2).to_refcount_assigned()
-        }
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::float(n1 - n2).to_refcount_assigned(),
-        (RValue::Integer(n1), RValue::Float(n2)) => {
-            RObject::float(*n1 as f64 - n2).to_refcount_assigned()
-        }
-        (RValue::Float(n1), RValue::Integer(n2)) => {
-            RObject::float(n1 - *n2 as f64).to_refcount_assigned()
-        }
-        _ => {
-            let args = vec![val2.clone()];
-            mrb_funcall(vm, Some(val1.clone()), "-", &args)?
-        }
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_subi(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let (a, b) = operand.as_bb()?;
-    let a = a as usize;
-    let receiver = vm.take_current_regs(a)?;
-    let immediate = b as i64;
-    let result = match &receiver.value {
-        RValue::Integer(n) => RObject::integer_rc(*n - immediate).with_assigned_object_id(),
-        RValue::Float(n) => RObject::float(n - immediate as f64).to_refcount_assigned(),
-        _ => mrb_funcall(vm, Some(receiver), "-", &[RObject::integer_rc(immediate)])?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-fn math_immediate_to_local(vm: &mut VM, operand: &Fetched, add: bool) -> Result<(), Error> {
-    let (a, b, c) = operand.as_bbb()?;
-    let a = a as usize;
-    let amount = if add { c as i64 } else { -(c as i64) };
-    let value = vm.get_current_regs_cloned(a)?;
-    let result = match &value.value {
-        RValue::Integer(n) => RObject::integer(n + amount).to_refcount_assigned(),
-        RValue::Float(n) => RObject::float(n + amount as f64).to_refcount_assigned(),
-        _ => {
-            // Other receivers are sent the method; the call runs in the window ops.h reserves at R[b].
-            let arg = RObject::integer_rc(c as i64);
-            vm.current_regs_offset += b as usize;
-            let res = mrb_funcall(vm, Some(value), if add { "+" } else { "-" }, &[arg]);
-            vm.current_regs_offset -= b as usize;
-            res?
-        }
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_addilv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    math_immediate_to_local(vm, operand, true)
-}
-
-pub(crate) fn op_subilv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    math_immediate_to_local(vm, operand, false)
-}
-
-pub(crate) fn op_mul(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.take_current_regs(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => {
-            RObject::integer(n1 * n2).to_refcount_assigned()
-        }
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::float(n1 * n2).to_refcount_assigned(),
-        (RValue::Integer(n1), RValue::Float(n2)) => {
-            RObject::float(*n1 as f64 * n2).to_refcount_assigned()
-        }
-        (RValue::Float(n1), RValue::Integer(n2)) => {
-            RObject::float(n1 * *n2 as f64).to_refcount_assigned()
-        }
-        _ => mrb_funcall(vm, Some(val1), "*", &[val2])?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_div(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.take_current_regs(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => {
-            RObject::integer(n1 / n2).to_refcount_assigned()
-        }
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::float(n1 / n2).to_refcount_assigned(),
-        (RValue::Integer(n1), RValue::Float(n2)) => {
-            RObject::float(*n1 as f64 / n2).to_refcount_assigned()
-        }
-        (RValue::Float(n1), RValue::Integer(n2)) => {
-            RObject::float(n1 / *n2 as f64).to_refcount_assigned()
-        }
-        _ => mrb_funcall(vm, Some(val1), "/", &[val2])?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-/// Compares non-numeric operands by dispatching `<=>`, mirroring the `/`
-/// fallback in op_div.
-fn compare_via_spaceship(
-    vm: &mut VM,
-    val1: Rc<RObject>,
-    val2: Rc<RObject>,
-    op: &str,
-) -> Result<Rc<RObject>, Error> {
-    let r = mrb_funcall(vm, Some(val1), "<=>", std::slice::from_ref(&val2))?;
-    match r.value {
-        RValue::Nil => Err(Error::ArgumentError("comparison failed".into())),
-        _ => {
-            let ord = i64::try_from(r.as_ref())
-                .map_err(|_| Error::ArgumentError("bad <=> result".into()))?;
-            let hit = match op {
-                "<" => ord < 0,
-                "<=" => ord <= 0,
-                ">" => ord > 0,
-                _ => ord >= 0,
-            };
-            Ok(RObject::boolean_rc(hit))
-        }
+    let version = vm.method_version.get();
+    let (stamp, pristine) = vm.numeric_operator_cache[kind][op as usize];
+    if version == stamp {
+        return pristine;
     }
+    let klass = recv.get_class(vm);
+    let pristine = vm
+        .resolve_method_cached(&klass, op.name())
+        .is_some_and(|(owner, method)| {
+            owner.method_visibility(op.name()) == Visibility::Public
+                && matches!(method.fast_op, Some(FastOp::Operator(actual)) if actual == op)
+        });
+    vm.numeric_operator_cache[kind][op as usize] = (version, pristine);
+    pristine
 }
 
-pub(crate) fn op_lt(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.get_current_regs_cloned(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => RObject::boolean_rc(n1 < n2),
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::boolean_rc(n1 < n2),
-        (RValue::Integer(n1), RValue::Float(n2)) => RObject::boolean_rc((*n1 as f64) < *n2),
-        (RValue::Float(n1), RValue::Integer(n2)) => RObject::boolean_rc(*n1 < (*n2 as f64)),
-        _ => compare_via_spaceship(vm, val1.clone(), val2.clone(), "<")?,
+fn arithmetic(
+    vm: &mut VM,
+    op: NumericOp,
+    a: usize,
+    lhs: Rc<RObject>,
+    rhs: Rc<RObject>,
+) -> Result<(), Error> {
+    let result = if numeric_operator_pristine(vm, &lhs, op) {
+        op.apply(&lhs, &rhs)?
+    } else {
+        let class = lhs.singleton_or_this_class(vm);
+        if let Some((owner, _)) = vm.resolve_method_cached(&class, op.name()) {
+            super::prelude::module::check_visible(vm, &owner, op.name(), &lhs, true)?;
+        }
+        mrb_funcall(vm, Some(lhs), op.name(), &[rhs])?
     };
-    vm.current_regs()[a].replace(result);
+    vm.current_regs()[a] = Some(result);
     Ok(())
 }
 
-pub(crate) fn op_le(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
+fn binary_op(vm: &mut VM, operand: &Fetched, op: NumericOp) -> Result<(), Error> {
     let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.get_current_regs_cloned(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => RObject::boolean_rc(n1 <= n2),
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::boolean_rc(n1 <= n2),
-        (RValue::Integer(n1), RValue::Float(n2)) => RObject::boolean_rc((*n1 as f64) <= *n2),
-        (RValue::Float(n1), RValue::Integer(n2)) => RObject::boolean_rc(*n1 <= (*n2 as f64)),
-        _ => compare_via_spaceship(vm, val1.clone(), val2.clone(), "<=")?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
+    let lhs = vm.get_current_regs_cloned(a)?;
+    let rhs = vm.get_current_regs_cloned(a + 1)?;
+    arithmetic(vm, op, a, lhs, rhs)
 }
 
-pub(crate) fn op_eq(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let lhs = vm.take_current_regs(a)?;
-    let rhs = vm.get_current_regs_cloned(b)?;
-    let result = mrb_object_is_equal(vm, lhs, rhs);
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_gt(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.get_current_regs_cloned(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => RObject::boolean_rc(n1 > n2),
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::boolean_rc(n1 > n2),
-        (RValue::Integer(n1), RValue::Float(n2)) => RObject::boolean_rc((*n1 as f64) > *n2),
-        (RValue::Float(n1), RValue::Integer(n2)) => RObject::boolean_rc(*n1 > (*n2 as f64)),
-        _ => compare_via_spaceship(vm, val1.clone(), val2.clone(), ">")?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_ge(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.get_current_regs_cloned(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => RObject::boolean_rc(n1 >= n2),
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::boolean_rc(n1 >= n2),
-        (RValue::Integer(n1), RValue::Float(n2)) => RObject::boolean_rc((*n1 as f64) >= *n2),
-        (RValue::Float(n1), RValue::Integer(n2)) => RObject::boolean_rc(*n1 >= (*n2 as f64)),
-        _ => compare_via_spaceship(vm, val1.clone(), val2.clone(), ">=")?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
+fn immediate_op(vm: &mut VM, a: usize, immediate: i64, op: NumericOp) -> Result<(), Error> {
+    let lhs = vm.get_current_regs_cloned(a)?;
+    arithmetic(vm, op, a, lhs, RObject::integer_rc(immediate))
 }
 
 pub(crate) fn op_array(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {

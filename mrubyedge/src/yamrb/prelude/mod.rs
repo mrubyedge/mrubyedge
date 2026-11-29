@@ -15,6 +15,7 @@ pub mod hash;
 pub mod integer;
 pub mod module;
 pub mod nilclass;
+pub mod numeric;
 pub mod object;
 pub mod proc;
 pub mod range;
@@ -35,6 +36,7 @@ pub fn prelude(vm: &mut VM) {
     class::initialize_class(vm);
     object::initialize_kernel(vm);
     exception::initialize_exception(vm);
+    numeric::initialize_numeric(vm);
     integer::initialize_integer(vm);
     nilclass::initialize_nilclass(vm);
     trueclass::initialize_trueclass(vm);

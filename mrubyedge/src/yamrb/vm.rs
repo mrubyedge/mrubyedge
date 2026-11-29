@@ -172,6 +172,7 @@ pub struct VM {
     pub attr_inline_hits: Cell<u64>,
     /// Numeric fast-path handlings; tests assert it moves to prove the path runs.
     pub fast_native_hits: Cell<u64>,
+    pub(crate) numeric_operator_cache: [[(u64, bool); 9]; 2],
     /// Class object of `Hash`; the index fast paths require this exact class.
     pub hash_class: Rc<RClass>,
     /// `func` ids of the pristine `Hash#[]` / `Hash#[]=`; a redefinition
@@ -420,6 +421,7 @@ impl VM {
             method_version: Cell::new(0),
             attr_inline_hits: Cell::new(0),
             fast_native_hits: Cell::new(0),
+            numeric_operator_cache: [[(u64::MAX, false); 9]; 2],
             hash_class: Rc::new(RClass::new("Object", None, None)),
             hash_index_func: Cell::new(None),
             hash_aset_func: Cell::new(None),
@@ -437,6 +439,20 @@ impl VM {
         vm.hash_aset_func
             .set(resolve_method(&vm.hash_class, "[]=").and_then(|(_, m)| m.func));
 
+        let mut core = crate::rite::load(include_bytes!(concat!(env!("OUT_DIR"), "/mrblib.mrb")))
+            .expect("load built-in Ruby methods");
+        #[cfg(feature = "insn-limit")]
+        let user_limit = std::mem::replace(&mut vm.insn_limit, usize::MAX);
+        vm.eval_rite(&mut core)
+            .expect("initialize built-in Ruby methods");
+        #[cfg(feature = "insn-limit")]
+        {
+            vm.insn_limit = user_limit;
+            vm.reset_insn_count();
+        }
+        vm.current_irep = vm.irep.clone();
+        vm.pc.set(0);
+        vm.regs.fill(None);
         vm
     }
 

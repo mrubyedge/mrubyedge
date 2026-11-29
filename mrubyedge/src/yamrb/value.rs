@@ -389,7 +389,12 @@ impl RObject {
         RObject {
             tt: RType::Float,
             value: RValue::Float(f),
-            object_id: f.to_bits().into(),
+            object_id: (if f.is_nan() {
+                UNSET_OBJECT_ID
+            } else {
+                f.to_bits()
+            })
+            .into(),
             singleton_class: RefCell::new(None),
             ivar: RefCell::new(IvarMap::new()),
         }
@@ -1658,6 +1663,7 @@ pub struct InlineAttr {
 /// not, because it dispatches `<=>` dynamically and would bypass overrides.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FastOp {
+    Operator(super::prelude::numeric::NumericOp),
     /// `Integer#%`
     IntMod,
     /// `Integer#**`
