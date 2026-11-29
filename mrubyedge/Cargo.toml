@@ -11,6 +11,7 @@ license = "BSD-3-Clause"
 [dependencies]
 fnv = "1.0.7"
 plain = "0.2.3"
+unicode-case-mapping = "1.0.0"
 rand_core = { version = "0.10.0", optional = true }
 rand_xorshift = { version = "0.5.0", optional = true }
 regex = { version = "1.12.2", default-features = false, features = [
