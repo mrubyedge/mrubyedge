@@ -172,6 +172,39 @@ fn explicit_super_still_works() {
 }
 
 #[test]
+fn explicit_super_decodes_positional_and_keyword_counts_independently() {
+    let code = r#"
+    class A
+      def m(a, b, x:, y:)
+        1000*a + 100*b + 10*x + y
+      end
+    end
+    class B < A
+      def m(form)
+        args = [1, 2]
+        kw = {x: 3, y: 4}
+        case form
+        when 0 then super(1, 2, x: 3, y: 4)
+        when 1 then super(*args, x: 3, y: 4)
+        when 2 then super(1, 2, **kw)
+        when 3 then super(*args, **kw)
+        end
+      end
+    end
+
+    def test_main
+      b = B.new
+      [b.m(0), b.m(1), b.m(2), b.m(3)]
+    end
+    "#;
+    let results: Vec<i64> = run_vec(code, "sa_keyword_counts")
+        .iter()
+        .map(|v| v.as_ref().try_into().unwrap())
+        .collect();
+    assert_eq!(results, [1234; 4]);
+}
+
+#[test]
 fn bare_super_in_block_forwards_enclosing_method_args() {
     let code = r#"
     class A
