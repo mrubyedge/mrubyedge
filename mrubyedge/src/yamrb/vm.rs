@@ -1147,8 +1147,7 @@ fn load_irep_1(reps: &mut [Irep], pos: usize) -> (IREP, usize) {
                 irep1.pool.push(RPool::Float(*f));
             }
             crate::rite::PoolValue::BigInt(_) => {
-                // BigInt not yet supported, store as 0 for now
-                irep1.pool.push(RPool::Int(0));
+                irep1.pool.push(RPool::BigInt);
             }
         }
     }

@@ -606,6 +606,7 @@ pub(crate) fn op_loadl(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         RPool::Str(s) => Rc::new(RObject::string(s)),
         RPool::Int(i) => RObject::integer_rc(i),
         RPool::Float(f) => Rc::new(RObject::float(f)),
+        RPool::BigInt => return Err(Error::RangeError("integer literal too large".into())),
         RPool::Data(bytes) => RObject::string_from_bytes(bytes, true).to_refcount_assigned(),
     };
     vm.current_regs()[a as usize].replace(val);
@@ -614,13 +615,15 @@ pub(crate) fn op_loadl(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 
 pub(crate) fn op_loadi16(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bs()?;
-    vm.current_regs()[a as usize].replace(RObject::integer_rc(b as i64));
+    vm.current_regs()[a as usize].replace(RObject::integer_rc(b as i16 as i64));
     Ok(())
 }
 
 pub(crate) fn op_loadi32(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b, c) = operand.as_bss()?;
-    vm.current_regs()[a as usize].replace(RObject::integer_rc((b as i64) << 16 | c as i64));
+    vm.current_regs()[a as usize].replace(RObject::integer_rc(i64::from(
+        ((u32::from(b) << 16) | u32::from(c)) as i32,
+    )));
     Ok(())
 }
 
