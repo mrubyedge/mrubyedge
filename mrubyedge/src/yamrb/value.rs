@@ -133,6 +133,9 @@ pub enum ValueHasher {
     Symbol(String),
     String(Vec<u8>),
     Class(String),
+    Nil,
+    Object(usize),
+    Ruby(i64, usize),
 }
 
 /// Normalized form used to compare Ruby values for equality in tests and Hashes.
@@ -650,12 +653,15 @@ impl RObject {
     // TODO: implment Object#hash
     pub fn as_hash_key(&self) -> Result<ValueHasher, Error> {
         match &self.value {
+            RValue::Nil => Ok(ValueHasher::Nil),
+            RValue::Float(f) if f.is_nan() => Ok(ValueHasher::Object(self as *const Self as usize)),
+            RValue::Float(f) if *f == 0.0 => Ok(ValueHasher::Float(vec![0; 8])),
             RValue::Bool(b) => Ok(ValueHasher::Bool(*b)),
             RValue::Integer(i) => Ok(ValueHasher::Integer(*i)),
             RValue::Float(f) => Ok(ValueHasher::Float(f.to_be_bytes().to_vec())),
             RValue::Symbol(s) => Ok(ValueHasher::Symbol(s.name.clone())),
             RValue::String(s, _) => Ok(ValueHasher::String(s.borrow().clone())),
-            RValue::Class(c) => Ok(ValueHasher::Class(c.sym_id.name.clone())),
+            RValue::Class(c) => Ok(ValueHasher::Object(Rc::as_ptr(c) as usize)),
             _ => Err(Error::TypeMismatch),
         }
     }

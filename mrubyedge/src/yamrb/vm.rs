@@ -87,6 +87,7 @@ impl Breadcrumb {
 
 #[derive(Debug)]
 pub(crate) struct ExecutionFrame {
+    caller_keywords: Option<Rc<KArgs>>,
     pub break_scope: Option<std::rc::Weak<Breadcrumb>>,
     caller_visibility: Rc<Cell<Visibility>>,
     caller_nesting: Rc<[Rc<RModule>]>,
@@ -620,6 +621,7 @@ impl VM {
             caller_nesting: self.lexical_nesting.clone(),
             caller_visibility: self.default_visibility.clone(),
             break_scope: None,
+            caller_keywords: self.current_kargs.get_mut().take(),
             caller_upper: self.upper.take(),
             caller_n_args: self.current_n_args.get(),
         });
@@ -674,6 +676,8 @@ impl VM {
         self.lexical_scope = frame.caller_lexical_scope;
         self.lexical_nesting = frame.caller_nesting;
         self.default_visibility = frame.caller_visibility;
+        *self.current_kargs.get_mut() = frame.caller_keywords;
+        self.kargs.get_mut().take();
         self.current_n_args.set(frame.caller_n_args);
     }
 

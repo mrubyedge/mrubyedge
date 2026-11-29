@@ -3094,3 +3094,47 @@ fn declaration_namespace(vm: &mut VM, reg: usize) -> Result<Rc<RModule>, Error> 
         }),
     }
 }
+
+fn call_slots(nk: u16) -> (usize, usize) {
+    let n = usize::from(nk & 15);
+    let k = usize::from(nk >> 4);
+    (if n == 15 { 1 } else { n }, if k == 15 { 1 } else { 2 * k })
+}
+
+fn read_keywords(vm: &mut VM, start: usize, count: usize) -> Result<Option<Rc<RObject>>, Error> {
+    match count {
+        0 => Ok(None),
+        15 => {
+            let packed = vm.get_current_regs_cloned(start)?;
+            if !matches!(packed.value, RValue::Hash(_)) {
+                return Err(Error::TypeMismatch);
+            }
+            Ok(Some(packed))
+        }
+        _ => {
+            let hash = RObject::ordered_hash(OrderedHash::default()).to_refcount_assigned();
+            insert_register_pairs(vm, &hash, start, count)?;
+            Ok(Some(hash))
+        }
+    }
+}
+
+fn insert_register_pairs(
+    vm: &mut VM,
+    hash: &Rc<RObject>,
+    start: usize,
+    len: usize,
+) -> Result<(), Error> {
+    // Hashing a key can re-enter the interpreter and use the scratch registers.
+    let pairs = (0..len)
+        .map(|i| {
+            let key = vm.get_current_regs_cloned(start + i * 2)?;
+            let value = vm.get_current_regs_cloned(start + i * 2 + 1)?;
+            Ok((key, value))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    for (key, value) in pairs {
+        crate::yamrb::prelude::hash::mrb_hash_set_index(hash.clone(), key, value)?;
+    }
+    Ok(())
+}
