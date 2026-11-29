@@ -16,6 +16,7 @@ rand_xorshift = { version = "0.5.0", optional = true }
 regex = { version = "1.12.2", default-features = false, features = [
     "std",
 ], optional = true }
+unicode-case-mapping = "1.0.0"
 simple_endian = "0.3.3"
 
 [build-dependencies]

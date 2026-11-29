@@ -1032,3 +1032,66 @@ fn each_line(vm: &mut VM, args: &[Value]) -> ResultValue {
     }
     Ok(this)
 }
+
+fn case_map(s: &[u8], utf8: bool, name: &str) -> Result<Vec<u8>, Error> {
+    if !utf8 {
+        return Ok(s
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                if name == "upcase" || (name == "capitalize" && i == 0) {
+                    b.to_ascii_uppercase()
+                } else {
+                    b.to_ascii_lowercase()
+                }
+            })
+            .collect());
+    }
+    let input =
+        std::str::from_utf8(s).map_err(|_| Error::ArgumentError("input string invalid".into()))?;
+    let mut mapped = String::with_capacity(s.len());
+    for (i, c) in input.chars().enumerate() {
+        if name == "capitalize" && i == 0 {
+            let title = unicode_case_mapping::to_titlecase(c);
+            if title[0] == 0 {
+                mapped.push(c);
+            } else {
+                mapped.extend(
+                    title
+                        .into_iter()
+                        .take_while(|&n| n != 0)
+                        .filter_map(char::from_u32),
+                );
+            }
+        } else if name == "upcase" {
+            mapped.extend(c.to_uppercase());
+        } else {
+            mapped.extend(c.to_lowercase());
+        }
+    }
+    Ok(mapped.into_bytes())
+}
+
+fn chomp(s: &[u8], utf8: bool, sep: Option<&[u8]>) -> usize {
+    match sep {
+        None => s.len(),
+        Some(b"\n") if s.ends_with(b"\r\n") => s.len() - 2,
+        Some(b"\n") if matches!(s.last(), Some(b'\r' | b'\n')) => s.len() - 1,
+        Some(b"") => {
+            let mut tail = s;
+            while let Some(rest) = tail.strip_suffix(b"\n") {
+                tail = rest.strip_suffix(b"\r").unwrap_or(rest);
+            }
+            tail.len()
+        }
+        Some(sep) if s.ends_with(sep) => {
+            let index = s.len() - sep.len();
+            if boundaries(s, utf8).binary_search(&index).is_ok() {
+                index
+            } else {
+                s.len()
+            }
+        }
+        _ => s.len(),
+    }
+}
