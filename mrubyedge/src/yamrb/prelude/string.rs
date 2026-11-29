@@ -41,12 +41,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
     mrb_define_cmethod(
         vm,
         string_class.clone(),
-        "index",
-        Box::new(mrb_string_index),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
         "split",
         Box::new(mrb_string_split),
     );
@@ -208,6 +202,14 @@ pub(crate) fn initialize_string(vm: &mut VM) {
     mrb_define_cmethod(vm, string_class.clone(), "bytesplice", Box::new(bytesplice));
     mrb_define_cmethod(vm, string_class.clone(), "getbyte", Box::new(getbyte));
     mrb_define_cmethod(vm, string_class.clone(), "setbyte", Box::new(setbyte));
+    for name in ["index", "rindex", "byteindex", "byterindex"] {
+        mrb_define_cmethod(
+            vm,
+            string_class.clone(),
+            name,
+            Box::new(move |vm, args| search(vm, args, name)),
+        );
+    }
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
@@ -382,16 +384,6 @@ fn mrb_string_chomp_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObjec
         Ok(this)
     } else {
         Ok(RObject::nil_rc())
-    }
-}
-
-fn mrb_string_index(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    let search: String = args[0].as_ref().try_into()?;
-
-    match this.find(&search) {
-        Some(pos) => Ok(RObject::integer_rc(pos as i64)),
-        None => Ok(RObject::nil_rc()),
     }
 }
 
@@ -929,4 +921,41 @@ fn setbyte(vm: &mut VM, args: &[Value]) -> ResultValue {
         .ok_or_else(index_error)?;
     *pos = v as u8;
     Ok(RObject::integer_rc(v))
+}
+
+fn search(vm: &mut VM, args: &[Value], name: &str) -> ResultValue {
+    arity(args.len(), 1, 2)?;
+    let this = vm.getself()?;
+    let bytes = borrowed_bytes(&this)?;
+    let needle = borrowed_bytes(&args[0])?;
+    let utf8 = this.string_is_utf8()?;
+    let offsets = boundaries(&bytes, utf8);
+    let raw = name.contains("byte");
+    let reverse = name.contains('r');
+    let len = if raw { bytes.len() } else { offsets.len() - 1 };
+    let pos = args
+        .get(1)
+        .map(|v| as_integer(v))
+        .transpose()?
+        .unwrap_or(if reverse { len as i64 } else { 0 });
+    let Some(pos) = normal(if reverse { pos.min(len as i64) } else { pos }, len) else {
+        return Ok(RObject::nil_rc());
+    };
+    let start = if raw {
+        offsets.binary_search(&pos).map_err(|_| index_error())?
+    } else {
+        pos
+    };
+    if utf8 && std::str::from_utf8(&needle).is_err() {
+        return Ok(RObject::nil_rc());
+    }
+    let matches = |i: usize| bytes[offsets[i]..].starts_with(&needle);
+    let index = if reverse {
+        (0..=start).rev().find(|&i| matches(i))
+    } else {
+        (start..offsets.len()).find(|&i| matches(i))
+    };
+    Ok(index.map_or_else(RObject::nil_rc, |i| {
+        RObject::integer_rc(if raw { offsets[i] } else { i } as i64)
+    }))
 }
