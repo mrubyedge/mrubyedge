@@ -101,6 +101,7 @@ pub(crate) struct ExecutionFrame {
 }
 
 pub struct VM {
+    pub(crate) heap: Rc<super::prelude::gc::Heap>,
     pub(crate) collection_recursion: Vec<(usize, usize, &'static str)>,
     pub(crate) numeric_operator_cache: [[(u64, bool); 9]; 2],
     pub(crate) copying_object: Option<Rc<RObject>>,
@@ -480,6 +481,7 @@ impl VM {
             copying_object: None,
             numeric_operator_cache: [[(u64::MAX, false); 9]; 2],
             collection_recursion: Vec::new(),
+            heap: Default::default(),
             target_class,
             exception,
             const_version,
@@ -800,6 +802,7 @@ impl VM {
         if self.current_regs()[0].is_none() {
             self.current_regs()[0].replace(top_self.clone());
         }
+        let _heap = super::prelude::gc::ActiveHeap::enter(&self.heap);
         let mut unwinding = false;
 
         loop {

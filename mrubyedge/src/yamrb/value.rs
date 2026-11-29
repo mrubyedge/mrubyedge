@@ -599,7 +599,9 @@ impl RObject {
     }
 
     pub fn to_refcount_assigned(self) -> Rc<Self> {
-        Rc::new(self).with_assigned_object_id()
+        let object = Rc::new(self).with_assigned_object_id();
+        super::prelude::gc::track(&object);
+        object
     }
 
     pub(crate) fn with_assigned_object_id(self: Rc<Self>) -> Rc<Self> {
