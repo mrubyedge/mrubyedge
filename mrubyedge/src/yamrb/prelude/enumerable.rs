@@ -1,4 +1,3 @@
-use crate::yamrb::helpers::mrb_native_proc;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -7,8 +6,11 @@ use std::{
 use crate::{
     Error,
     yamrb::{
-        helpers::{mrb_call_block, mrb_define_module_cmethod, mrb_funcall, mrb_funcall_with_block},
-        value::{RFn, RObject, RProc},
+        helpers::{
+            mrb_call_block, mrb_define_module_cmethod, mrb_funcall, mrb_funcall_with_block,
+            mrb_native_proc,
+        },
+        value::{RFn, RObject},
         vm::VM,
     },
 };
@@ -154,7 +156,6 @@ fn mrb_enumerable_map(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
     Ok(results)
 }
 
-// Enumerable#find: Returns the first element for which the block returns true
 // Enumerable#select: Returns a new array containing all elements for which the block returns true
 fn mrb_enumerable_select(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let original_block = super::collection::iteration_block(vm, args)?;
@@ -183,8 +184,6 @@ fn mrb_enumerable_select(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
     Ok(results)
 }
 
-// Enumerable#all?: Returns true if all elements match the condition
-// Enumerable#any?: Returns true if any element matches the condition
 // Enumerable#delete_if: Deletes every element for which block evaluates to true
 fn mrb_enumerable_delete_if(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let original_block = super::collection::iteration_block(vm, args)?;
@@ -341,7 +340,6 @@ fn mrb_enumerable_compact(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObjec
     Ok(results)
 }
 
-// Enumerable#count: Returns the number of elements (with optional condition)
 // Enumerable#uniq: Returns a new array with duplicate values removed
 fn mrb_enumerable_uniq(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     super::module::arity(vm.native_args(args).len(), 0, 0)?;
@@ -361,9 +359,6 @@ fn mrb_enumerable_uniq(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>,
     }
     Ok(Rc::new(RObject::array(result)))
 }
-
-// Enumerable#reduce: Combines all elements by applying a binary operation
-// Enumerable#sum: Returns the sum of all elements
 
 fn sort_with<T: Clone>(
     items: &mut Vec<T>,
