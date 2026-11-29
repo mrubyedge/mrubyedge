@@ -2650,8 +2650,8 @@ pub(crate) fn op_range_exc(vm: &mut VM, operand: &Fetched) -> Result<(), Error> 
 fn do_op_range(vm: &mut VM, a: usize, b: usize, exclusive: bool) -> Result<(), Error> {
     let val1 = vm.get_current_regs_cloned(a)?;
     let val2 = vm.get_current_regs_cloned(b)?;
-    let val = RObject::range(val1, val2, exclusive);
-    vm.current_regs()[a].replace(val.to_refcount_assigned());
+    let val = super::prelude::range::make_range(vm, val1, val2, exclusive)?;
+    vm.current_regs()[a].replace(val);
     Ok(())
 }
 

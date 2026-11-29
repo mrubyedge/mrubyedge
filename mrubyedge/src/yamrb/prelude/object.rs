@@ -421,9 +421,7 @@ pub fn mrb_object_is_not_equal(_vm: &mut VM, lhs: Rc<RObject>, rhs: Rc<RObject>)
 pub fn mrb_object_double_eq(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     super::module::arity(args.len(), 1, 1)?;
     let lhs = vm.getself()?;
-    Ok(RObject::boolean_rc(
-        lhs.as_eq_value() == args[0].as_eq_value(),
-    ))
+    Ok(RObject::boolean_rc(lhs.same_identity(&args[0])))
 }
 
 pub fn mrb_object_not_eq(vm: &mut VM, args: &[Value]) -> ResultValue {

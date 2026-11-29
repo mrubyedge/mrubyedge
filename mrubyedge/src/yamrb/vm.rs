@@ -978,6 +978,12 @@ impl VM {
         result
     }
 
+    pub(crate) fn copying(&self, receiver: &Rc<RObject>) -> bool {
+        self.copying_object
+            .as_ref()
+            .is_some_and(|obj| Rc::ptr_eq(obj, receiver))
+    }
+
     pub(crate) fn keyword_hash(&self) -> Option<Rc<RObject>> {
         self.current_kargs
             .borrow()
