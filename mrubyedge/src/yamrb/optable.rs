@@ -239,12 +239,8 @@ pub(crate) fn consume_expr(
         SETGV => {
             op_setgv(vm, operand)?;
         }
-        // GETSV => {
-        //     // op_getsv(vm, &operand)?;
-        // }
-        // SETSV => {
-        //     // op_setsv(vm, &operand)?;
-        // }
+        GETSV => op_getgv(vm, operand)?,
+        SETSV => op_setgv(vm, operand)?,
         GETIV => {
             op_getiv(vm, operand)?;
         }
