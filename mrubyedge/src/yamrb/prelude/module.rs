@@ -30,6 +30,8 @@ pub(crate) fn arity(given: usize, min: usize, max: usize) -> Result<(), Error> {
 
 pub(crate) fn initialize_module(vm: &mut VM) {
     let module_class = vm.define_standard_class("Module");
+    mrb_define_cmethod(vm, module_class.clone(), "include?", Box::new(includes));
+    mrb_define_cmethod(vm, module_class.clone(), "prepend", Box::new(prepend));
     mrb_define_cmethod(
         vm,
         module_class.clone(),
@@ -56,18 +58,8 @@ pub(crate) fn initialize_module(vm: &mut VM) {
         "method_defined?",
         Box::new(method_defined),
     );
-    mrb_define_cmethod(
-        vm,
-        module_class.clone(),
-        "include",
-        Box::new(mrb_module_include),
-    );
-    mrb_define_cmethod(
-        vm,
-        module_class,
-        "ancestors",
-        Box::new(mrb_module_ancestors),
-    );
+    mrb_define_cmethod(vm, module_class.clone(), "include", Box::new(include));
+    mrb_define_cmethod(vm, module_class, "ancestors", Box::new(ancestors));
 }
 
 fn mrb_module_include(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -285,4 +277,55 @@ fn mix_module(target: &Rc<RModule>, mixin: Rc<RModule>, prepend: bool) -> Result
         list.borrow_mut().insert(0, mixin);
     }
     Ok(())
+}
+
+fn mix(vm: &mut VM, args: &[Value], prepend: bool) -> ResultValue {
+    let recv = vm.getself()?;
+    recv.check_frozen()?;
+    arity(args.len(), 1, usize::MAX)?;
+    let target = recv.namespace()?;
+    for arg in args.iter().rev() {
+        let RValue::Module(m) = &arg.value else {
+            return Err(Error::TypeMismatch);
+        };
+        mix_module(&target, m.clone(), prepend)?;
+        vm.bump_method_version();
+        vm.bump_const_version();
+        mrb_funcall(
+            vm,
+            Some(arg.clone()),
+            if prepend { "prepended" } else { "included" },
+            std::slice::from_ref(&recv),
+        )?;
+    }
+    Ok(recv)
+}
+
+fn include(vm: &mut VM, args: &[Value]) -> ResultValue {
+    mix(vm, args, false)
+}
+
+fn prepend(vm: &mut VM, args: &[Value]) -> ResultValue {
+    mix(vm, args, true)
+}
+
+fn includes(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 1, 1)?;
+    let module = vm.getself()?.namespace()?;
+    let target = args[0].namespace()?;
+    Ok(RObject::boolean_rc(
+        !Rc::ptr_eq(&module, &target) && module.chain().iter().any(|m| Rc::ptr_eq(m, &target)),
+    ))
+}
+
+fn ancestors(vm: &mut VM, _: &[Value]) -> ResultValue {
+    let module = vm.getself()?.namespace()?;
+    Ok(RObject::array(
+        module
+            .chain()
+            .into_iter()
+            .map(|m| RObject::class_or_module(m, vm))
+            .collect(),
+    )
+    .to_refcount_assigned())
 }
