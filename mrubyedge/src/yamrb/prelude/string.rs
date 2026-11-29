@@ -1095,3 +1095,73 @@ fn chomp(s: &[u8], utf8: bool, sep: Option<&[u8]>) -> usize {
         _ => s.len(),
     }
 }
+
+fn transform(vm: &mut VM, args: &[Value], name: &str, bang: bool) -> ResultValue {
+    arity(args.len(), 0, usize::from(name == "chomp"))?;
+    let this = vm.getself()?;
+    if bang {
+        this.check_frozen()?;
+    }
+    let s = data(&this)?;
+    let utf8 = this.string_is_utf8()?;
+    let mapped = match name {
+        "upcase" | "downcase" | "capitalize" => case_map(&s, utf8, name)?,
+        "reverse" => {
+            let mut out = Vec::with_capacity(s.len());
+            for p in boundaries(&s, utf8).windows(2).rev() {
+                out.extend_from_slice(&s[p[0]..p[1]]);
+            }
+            out
+        }
+        "chop" => {
+            let n = if s.ends_with(b"\r\n") {
+                s.len() - 2
+            } else {
+                boundaries(&s, utf8).into_iter().rev().nth(1).unwrap_or(0)
+            };
+            s[..n].to_vec()
+        }
+        "chomp" => {
+            let separator = match args.first() {
+                Some(v) if v.is_nil() => None,
+                Some(v) => Some(data(v)?),
+                None => Some(vec![b'\n']),
+            };
+            s[..chomp(&s, utf8, separator.as_deref())].to_vec()
+        }
+        _ => {
+            if let Ok(text) = std::str::from_utf8(&s) {
+                match name {
+                    "lstrip" => text.trim_start(),
+                    "rstrip" => text.trim_end(),
+                    _ => text.trim(),
+                }
+                .as_bytes()
+                .to_vec()
+            } else {
+                let first = if name == "rstrip" {
+                    0
+                } else {
+                    s.iter().position(|b| !ascii_space(*b)).unwrap_or(s.len())
+                };
+                let last = if name == "lstrip" {
+                    s.len()
+                } else {
+                    s.iter()
+                        .rposition(|b| !ascii_space(*b))
+                        .map_or(first, |i| i + 1)
+                };
+                s[first..last].to_vec()
+            }
+        }
+    };
+    if bang {
+        if mapped == s && name != "reverse" {
+            return Ok(RObject::nil_rc());
+        }
+        *this.string_borrow_mut()? = mapped;
+        Ok(this)
+    } else {
+        Ok(string(mapped, utf8))
+    }
+}
