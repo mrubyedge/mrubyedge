@@ -18,6 +18,10 @@ type ResultValue = Result<Value, Error>;
 pub(crate) fn initialize_object(vm: &mut VM) {
     let object_class = vm.object_class.clone();
     let klass = RObject::class(object_class.clone(), vm);
+    object_class
+        .consts
+        .borrow_mut()
+        .insert("Object".into(), klass.clone());
     vm.consts.insert("Object".to_string(), klass);
     let basic = object_class.super_class.as_ref().unwrap().clone();
     let wrapper = RObject::class(basic.clone(), vm);
@@ -34,16 +38,19 @@ pub(crate) fn initialize_object(vm: &mut VM) {
     vm.builtin_class_table
         .insert("Object", object_class.clone());
 
-    let revision = RObject::string(env!("MRUBY_REVISION").into()).to_refcount_assigned();
-    revision.freeze();
-    object_class.consts.borrow_mut().insert("MRUBY_REVISION".into(), revision.clone());
-    vm.consts.insert("MRUBY_REVISION".into(), revision);
     let platform = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
-    let platform = RObject::string(platform).to_refcount_assigned();
-    platform.freeze();
-    object_class.consts.borrow_mut().insert("MRUBY_PLATFORM".into(), platform.clone());
-    vm.consts.insert("MRUBY_PLATFORM".into(), platform);
-
+    for (name, s) in [
+        ("MRUBY_PLATFORM", platform),
+        (
+            "MRUBY_REVISION",
+            env!("MRUBY_REVISION").to_string(),
+        ),
+    ] {
+        let value = RObject::string(s).to_refcount_assigned();
+        value.freeze();
+        vm.consts.insert(name.into(), value.clone());
+        object_class.consts.borrow_mut().insert(name.into(), value);
+    }
     // define global consts:
     vm.consts.insert(
         "RUBY_VERSION".to_string(),
