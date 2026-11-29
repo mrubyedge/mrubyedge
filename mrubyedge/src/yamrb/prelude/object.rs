@@ -426,18 +426,9 @@ fn mrb_object_nil_p(_vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
 }
 
 fn mrb_object_block_given(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    // CALLINFO の has_block フラグをチェック
-    let has_block = if let Some(ci) = vm
-        .current_callinfo
-        .as_ref()
-        .or_else(|| vm.suspended_callinfos.last())
-    {
-        ci.has_block.get()
-    } else {
-        false
-    };
-
-    Ok(RObject::boolean_rc(has_block))
+    Ok(RObject::boolean_rc(
+        vm.lexical_method().is_some_and(|ci| ci.has_block.get()),
+    ))
 }
 
 pub fn mrb_object_initialize(_vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {

@@ -281,6 +281,17 @@ impl RFnStack {
 }
 
 impl VM {
+    pub(crate) fn lexical_method(&self) -> Option<Rc<CALLINFO>> {
+        let current = self
+            .current_callinfo
+            .as_ref()
+            .or_else(|| self.suspended_callinfos.last());
+        if let Some(method) = current.filter(|ci| ci.method_owner.is_some()) {
+            return Some(method.clone());
+        }
+        self.upper.as_ref().and_then(|env| env.method.clone())
+    }
+
     pub(crate) fn enter_proc_scope(&mut self, proc: &RProc) {
         if let Some(target) = &proc.lexical_target {
             self.lexical_scope = target.clone();
@@ -629,6 +640,14 @@ impl VM {
             return env.clone();
         }
         let env = Rc::new(ENV {
+            // The lexical home survives return, but a closure must not retain
+            // the dynamic call stack of the invocation that created it.
+            method: self.lexical_method().map(|ci| {
+                Rc::new(CALLINFO {
+                    prev: None,
+                    ..(*ci).clone()
+                })
+            }),
             special: self.frames.last().unwrap().special.clone(),
             nlocals: self.current_irep.nlocals,
             __irep_id: self.current_irep.__id,
@@ -1375,6 +1394,7 @@ pub struct CALLINFO {
 
 #[derive(Debug, Clone)]
 pub struct ENV {
+    pub(crate) method: Option<Rc<CALLINFO>>,
     pub special: Rc<RefCell<Option<Rc<RObject>>>>,
     pub nlocals: usize,
     pub __irep_id: usize,

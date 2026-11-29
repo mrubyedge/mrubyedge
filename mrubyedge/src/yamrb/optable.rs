@@ -1814,19 +1814,9 @@ pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     // `super` in a block binds to the enclosing method: walk up past frames
     // that carry no method owner (blocks). A method entered from a native
     // caller runs with its callinfo suspended, like Object#block_given?.
-    let callinfo = {
-        let mut ci = vm
-            .current_callinfo
-            .clone()
-            .or_else(|| vm.suspended_callinfos.last().cloned());
-        while let Some(c) = &ci {
-            if c.method_owner.is_some() {
-                break;
-            }
-            ci = c.prev.clone();
-        }
-        ci.ok_or_else(|| Error::internal("no current callinfo"))?
-    };
+    let callinfo = vm
+        .lexical_method()
+        .ok_or_else(|| Error::NoMethodError("super called outside of method".into()))?;
     let sym_id = callinfo.method_id.name.clone();
     let owner_module = callinfo
         .method_owner
