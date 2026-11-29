@@ -277,6 +277,21 @@ pub(crate) fn initialize_array(vm: &mut VM) {
         );
     }
     mrb_define_cmethod(vm, array_class.clone(), "hash", Box::new(array_hash));
+    for name in ["to_a", "entries"] {
+        mrb_define_cmethod(
+            vm,
+            array_class.clone(),
+            name,
+            Box::new(|vm, args| {
+                super::module::arity(vm.native_args(args).len(), 0, 0)?;
+                let this = vm.getself()?;
+                if Rc::ptr_eq(&this.get_class(vm), &vm.get_class_by_name("Array")) {
+                    return Ok(this);
+                }
+                Ok(RObject::array(this.as_vec_owned()?).to_refcount_assigned())
+            }),
+        );
+    }
 }
 
 pub fn mrb_array_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -578,10 +593,13 @@ fn test_mrb_array_pack() {
     }
 }
 
-fn mrb_array_size(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+fn mrb_array_size(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let this = vm.getself()?;
-    let value: Vec<Rc<RObject>> = this.as_ref().try_into()?;
-    Ok(RObject::integer_rc(value.len() as i64))
+    let RValue::Array(items) = &this.value else {
+        return Err(Error::TypeMismatch);
+    };
+    Ok(RObject::integer_rc(items.borrow().len() as i64))
 }
 
 // Array#+: Returns a new array containing elements from both arrays
@@ -633,11 +651,13 @@ fn mrb_array_empty(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Err
 
 // Array#include?: Returns true if the array contains the given object
 fn mrb_array_include(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let args = vm.native_args(args);
+    super::module::arity(args.len(), 1, 1)?;
     let this: Vec<Rc<RObject>> = vm.getself()?.as_ref().try_into()?;
     let search = &args[0];
 
     for elem in this.iter() {
-        if elem.as_eq_value() == search.as_eq_value() {
+        if super::collection::equal(vm, elem, search, "==")? {
             return Ok(RObject::boolean_rc(true));
         }
     }
@@ -646,6 +666,8 @@ fn mrb_array_include(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
 
 // Array#&: Set intersection - returns a new array containing elements common to both arrays
 fn mrb_array_and(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let args = vm.native_args(args);
+    super::module::arity(args.len(), 1, 1)?;
     let this: Vec<Rc<RObject>> = vm.getself()?.as_ref().try_into()?;
     let other: Vec<Rc<RObject>> = args[0].as_ref().try_into()?;
 
@@ -665,6 +687,8 @@ fn mrb_array_and(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error
 
 // Array#|: Set union - returns a new array by joining arrays, excluding duplicates
 fn mrb_array_or(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let args = vm.native_args(args);
+    super::module::arity(args.len(), 1, 1)?;
     let this: Vec<Rc<RObject>> = vm.getself()?.as_ref().try_into()?;
     let other: Vec<Rc<RObject>> = args[0].as_ref().try_into()?;
 
@@ -683,12 +707,14 @@ fn mrb_array_or(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error>
 
 // Array#first: Returns the first element, or the first n elements
 fn mrb_array_first(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let args = vm.native_args(args);
+    super::module::arity(args.len(), 0, 1)?;
     let this: Vec<Rc<RObject>> = vm.getself()?.as_ref().try_into()?;
 
     if args.is_empty() {
         Ok(this.first().cloned().unwrap_or_else(RObject::nil_rc))
     } else {
-        let n: i64 = args[0].as_ref().try_into()?;
+        let n = index_number(&args[0])?;
         if n < 0 {
             return Err(Error::ArgumentError("negative array size".to_string()));
         }
@@ -699,12 +725,14 @@ fn mrb_array_first(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Err
 
 // Array#last: Returns the last element, or the last n elements
 fn mrb_array_last(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let args = vm.native_args(args);
+    super::module::arity(args.len(), 0, 1)?;
     let this: Vec<Rc<RObject>> = vm.getself()?.as_ref().try_into()?;
 
     if args.is_empty() {
         Ok(this.last().cloned().unwrap_or_else(RObject::nil_rc))
     } else {
-        let n: i64 = args[0].as_ref().try_into()?;
+        let n = index_number(&args[0])?;
         if n < 0 {
             return Err(Error::ArgumentError("negative array size".to_string()));
         }
@@ -715,21 +743,30 @@ fn mrb_array_last(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Erro
 }
 
 // Array#pop: Removes and returns the last element (destructive)
-fn mrb_array_pop(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+fn mrb_array_pop(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let this = vm.getself()?;
     let removed = this.array_borrow_mut()?.pop();
     Ok(removed.unwrap_or_else(RObject::nil_rc))
 }
 
 // Array#shift: Removes and returns the first element (destructive)
-fn mrb_array_shift(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+fn mrb_array_shift(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let args = vm.native_args(args);
+    super::module::arity(args.len(), 0, 1)?;
     let this = vm.getself()?;
-    let mut arr = this.array_borrow_mut()?;
-    if arr.is_empty() {
-        Ok(RObject::nil_rc())
-    } else {
-        Ok(arr.remove(0))
+    let mut items = this.array_borrow_mut()?;
+    if let Some(arg) = args.first() {
+        let n = usize::try_from(index_number(arg)?)
+            .map_err(|_| Error::ArgumentError("negative array size".into()))?;
+        let n = n.min(items.len());
+        return Ok(RObject::array(items.drain(..n).collect()).to_refcount_assigned());
     }
+    Ok(if items.is_empty() {
+        RObject::nil_rc()
+    } else {
+        items.remove(0)
+    })
 }
 
 // Array#unshift: Prepends objects to the front of the array (destructive)
