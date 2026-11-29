@@ -322,9 +322,9 @@ pub(crate) fn consume_expr(
         SUPER => {
             op_super(vm, operand)?;
         }
-        // ARGARY => {
-        //     // op_argary(vm, &operand)?;
-        // }
+        ARGARY => {
+            op_argary(vm, operand)?;
+        }
         ENTER => {
             op_enter(vm, operand)?;
         }
@@ -1319,6 +1319,20 @@ pub(crate) fn do_op_send(
     do_op_send_with_id(vm, recv_index, blk_index, a, method_id, c)
 }
 
+fn read_keyword_pairs(
+    vm: &mut VM,
+    start: usize,
+    count: usize,
+) -> Result<RHashMap<RSym, Rc<RObject>>, Error> {
+    let mut map = RHashMap::default();
+    for i in 0..count {
+        let key = vm.get_current_regs_cloned(start + 2 * i)?.intern()?;
+        let value = vm.get_current_regs_cloned(start + 2 * i + 1)?;
+        map.insert(key, value);
+    }
+    Ok(map)
+}
+
 pub(crate) fn do_op_send_with_id(
     vm: &mut VM,
     recv_index: usize,
@@ -1345,16 +1359,7 @@ pub(crate) fn do_op_send_with_id(
         vm.get_current_regs_cloned(recv_index)?
     };
 
-    let mut map = RHashMap::default();
-    for i in 0..k {
-        let key = vm
-            .get_current_regs_cloned(a as usize + n + i * 2 + 1)?
-            .intern()?;
-        let val = vm
-            .get_current_regs_cloned(a as usize + n + i * 2 + 2)?
-            .clone();
-        map.insert(key, val);
-    }
+    let map = read_keyword_pairs(vm, a as usize + n + 1, k)?;
 
     let block = if let Some(blk_index) = blk_index {
         let value = vm.get_current_regs_cloned(blk_index)?;
@@ -1638,24 +1643,152 @@ pub(crate) fn op_call(vm: &mut VM, _operand: &Fetched) -> Result<(), Error> {
     Ok(())
 }
 
+/// Packs the current method's positional arguments into an array for a bare
+/// `super` (ARGARY). The packed layout: required args, the rest array's
+/// elements when `r` is set, then post-required args. The optional keyword
+/// dictionary and the block follow the positionals in both register layouts.
+pub(crate) fn op_argary(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
+    let (a, b) = operand.as_bs()?;
+    let a = a as usize;
+    let m1 = ((b >> 11) & 0x3f) as usize;
+    let r = (b >> 10) & 0x1 != 0;
+    let m2 = ((b >> 5) & 0x1f) as usize;
+    let kd = (b >> 4) & 0x1 != 0;
+    let lv = (b & 0xf) as usize;
+
+    // A bare super inside a block forwards the enclosing method's args (lv).
+    fn read(vm: &mut VM, lv: usize, i: usize) -> Result<Rc<RObject>, Error> {
+        if lv == 0 {
+            return vm.get_current_regs_cloned(i + 1);
+        }
+        let mut environ = vm
+            .upper
+            .as_ref()
+            .ok_or_else(|| Error::internal("op_argary expects upper env"))?;
+        for _ in 0..(lv - 1) {
+            environ = environ
+                .upper
+                .as_ref()
+                .ok_or_else(|| Error::internal("op_argary failed to find upvar"))?;
+        }
+        if environ.expired() {
+            let captured = environ.captured.borrow();
+            return captured
+                .as_ref()
+                .and_then(|c| c[i + 1].clone())
+                .ok_or_else(|| Error::internal("captured value not found"));
+        }
+        let reg = environ.current_regs_offset + i + 1;
+        vm.regs[reg]
+            .clone()
+            .ok_or_else(|| Error::internal(format!("register {} is empty", reg)))
+    }
+
+    let mut args = Vec::with_capacity(m1 + m2);
+    for i in 0..m1 {
+        args.push(read(vm, lv, i)?);
+    }
+    if r {
+        // A missing or non-array rest forwards no extra elements.
+        if let Ok(rest) = read(vm, lv, m1)
+            && let RValue::Array(items) = &rest.value
+        {
+            args.extend(items.borrow().iter().cloned());
+        }
+    }
+    let post_base = m1 + usize::from(r);
+    for i in 0..m2 {
+        args.push(read(vm, lv, post_base + i)?);
+    }
+
+    let after_positionals = post_base + m2;
+    let kw = if kd {
+        Some(read(vm, lv, after_positionals)?)
+    } else {
+        None
+    };
+    let block =
+        read(vm, lv, after_positionals + usize::from(kd)).unwrap_or_else(|_| RObject::nil_rc());
+
+    vm.current_regs()[a].replace(RObject::array(args).to_refcount_assigned());
+    if let Some(kw) = kw {
+        vm.current_regs()[a + 1].replace(kw);
+    }
+    vm.current_regs()[a + 1 + usize::from(kd)].replace(block);
+    Ok(())
+}
+
+#[test]
+fn argary_places_the_keyword_dictionary_before_the_block() {
+    // Some compilers rebuild the keyword hash and reload the block after
+    // ARGARY. Check its output before either register can be overwritten.
+    let mut vm = VM::empty();
+    let kwargs = RObject::hash(RHashMap::default()).to_refcount_assigned();
+    vm.current_regs()[1].replace(kwargs.clone());
+    vm.current_regs()[2].replace(RObject::nil_rc());
+    op_argary(&mut vm, &Fetched::BS(3, 1 << 4)).unwrap();
+    assert!(Rc::ptr_eq(&vm.get_current_regs_cloned(4).unwrap(), &kwargs));
+    assert!(matches!(
+        vm.get_current_regs_cloned(5).unwrap().value,
+        RValue::Nil
+    ));
+}
+
 pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
-    let callinfo = vm
-        .current_callinfo
-        .as_ref()
-        .ok_or_else(|| Error::internal("no current callinfo"))?;
+    let a = a as usize;
+    // `super` in a block binds to the enclosing method: walk up past frames
+    // that carry no method owner (blocks). A method entered from a native
+    // caller runs with its callinfo suspended, like Object#block_given?.
+    let callinfo = {
+        let mut ci = vm
+            .current_callinfo
+            .clone()
+            .or_else(|| vm.suspended_callinfos.last().cloned());
+        while let Some(c) = &ci {
+            if c.method_owner.is_some() {
+                break;
+            }
+            ci = c.prev.clone();
+        }
+        ci.ok_or_else(|| Error::internal("no current callinfo"))?
+    };
     let sym_id = callinfo.method_id.name.clone();
     let owner_module = callinfo
         .method_owner
         .clone()
         .ok_or_else(|| Error::RuntimeError("super called outside of method".to_string()))?;
     let recv = vm.getself()?;
-    let args = (0..b)
-        .map(|i| {
-            vm.get_current_regs_cloned((a + i + 1) as usize)
-                .expect("args too short for super")
-        })
-        .collect::<Vec<_>>();
+    // Each nibble uses CALL_MAXARGS (15) for a single packed register.
+    let n = (b & 0x0f) as usize;
+    let nk = (b >> 4) as usize;
+    let mut args = if n == 0x0f {
+        let packed = vm.get_current_regs_cloned(a + 1)?;
+        match &packed.value {
+            RValue::Array(items) => items.borrow().clone(),
+            _ => vec![packed],
+        }
+    } else {
+        (0..n)
+            .map(|i| vm.get_current_regs_cloned(a + 1 + i))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let kw_start = a + 1 + if n == 0x0f { 1 } else { n };
+    let (kwargs, block_index) = if nk == 0x0f {
+        let packed = vm.get_current_regs_cloned(kw_start)?;
+        let RValue::Hash(hash) = &packed.value else {
+            return Err(Error::TypeMismatch);
+        };
+        let mut kwargs = RHashMap::default();
+        for (key, value) in hash.borrow().values() {
+            kwargs.insert(key.intern()?, value.clone());
+        }
+        (kwargs, kw_start + 1)
+    } else {
+        (read_keyword_pairs(vm, kw_start, nk)?, kw_start + 2 * nk)
+    };
+    let block = vm.get_current_regs_cloned(block_index)?;
+    let has_block = !matches!(block.value, RValue::Nil);
 
     let klass = match &recv.value {
         RValue::Instance(ins) => ins.class.clone(),
@@ -1669,22 +1802,36 @@ pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         let func = vm.get_fn(method.func.unwrap()).ok_or_else(|| {
             Error::internal(format!("functon registerd but no entry found: {}", &sym_id))
         })?;
-        let res = func(vm, &args);
-        for i in (a as usize + 1)..(a as usize + b as usize + 1) {
-            vm.current_regs()[i].take();
+        if has_block {
+            args.push(block);
         }
+        vm.kargs.borrow_mut().replace(kwargs);
+        kwarg_op_enter(vm, 0);
+        vm.current_regs()[a].replace(recv);
+        vm.current_regs_offset += a;
+        let res = func(vm, &args);
+        vm.current_regs_offset -= a;
+        kwarg_op_return(vm);
+        vm.current_regs()[a + 1..=block_index].fill(None);
         match res {
             Ok(val) => {
-                vm.current_regs()[a as usize].replace(val);
+                vm.current_regs()[a].replace(val);
             }
             Err(e) => {
-                vm.current_regs()[a as usize].replace(RObject::nil_rc());
+                vm.current_regs()[a].replace(RObject::nil_rc());
                 return Err(e);
             }
         }
         return Ok(());
     }
 
+    let argc = args.len();
+    if a + argc + 1 >= vm.current_regs().len() {
+        return Err(Error::TaggedError(
+            "SystemStackError".into(),
+            "too many arguments for super".into(),
+        ));
+    }
     let upper = vm.current_breadcrumb.take();
     let new_breadcrumb = Rc::new(Breadcrumb {
         upper,
@@ -1694,14 +1841,22 @@ pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     });
     vm.current_breadcrumb.replace(new_breadcrumb);
 
-    vm.current_regs()[a as usize].replace(recv.clone());
+    vm.kargs.borrow_mut().replace(kwargs);
+    vm.current_regs()[a].replace(recv);
+    for (i, arg) in args.into_iter().enumerate() {
+        vm.current_regs()[a + 1 + i].replace(arg);
+    }
+    vm.current_regs()[a + 1 + argc].replace(block);
     push_callinfo(
         vm,
         method.sym_id.clone().unwrap(),
-        b as usize,
+        argc,
         Some(next_owner),
-        a as usize,
+        a,
     );
+    if let Some(ci) = &vm.current_callinfo {
+        ci.has_block.set(has_block);
+    }
 
     vm.pc.set(0);
     vm.current_irep = method
@@ -1709,7 +1864,7 @@ pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         .as_ref()
         .ok_or_else(|| Error::internal("empty irep"))?
         .clone();
-    vm.current_regs_offset += a as usize;
+    vm.current_regs_offset += a;
     Ok(())
 }
 
