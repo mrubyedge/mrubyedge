@@ -1158,3 +1158,36 @@ fn array_hash(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     })?;
     Ok(RObject::integer_rc(code.unwrap_or(0)))
 }
+
+#[test]
+fn emptied_heap_array_and_its_copy_can_grow_independently() {
+    let mut vm = VM::empty();
+    let array = RObject::array(vec![RObject::nil_rc(); 200]).to_refcount_assigned();
+    for _ in 0..200 {
+        mrb_funcall(&mut vm, Some(array.clone()), "pop", &[]).unwrap();
+    }
+    assert!(array.array_borrow_mut().unwrap().capacity() >= 200);
+    let copy = mrb_funcall(&mut vm, Some(array.clone()), "dup", &[]).unwrap();
+    mrb_funcall(
+        &mut vm,
+        Some(array.clone()),
+        "push",
+        &[RObject::integer_rc(1)],
+    )
+    .unwrap();
+    mrb_funcall(
+        &mut vm,
+        Some(copy.clone()),
+        "push",
+        &[RObject::integer_rc(2)],
+    )
+    .unwrap();
+    assert_eq!(
+        array.array_borrow_mut().unwrap()[0].as_eq_value(),
+        RObject::integer_rc(1).as_eq_value()
+    );
+    assert_eq!(
+        copy.array_borrow_mut().unwrap()[0].as_eq_value(),
+        RObject::integer_rc(2).as_eq_value()
+    );
+}
