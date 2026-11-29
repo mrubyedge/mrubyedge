@@ -26,8 +26,6 @@ type StringMethod = fn(&mut VM, &[Value]) -> ResultValue;
 pub(crate) fn initialize_string(vm: &mut VM) {
     let string_class = vm.define_standard_class("String");
 
-    mrb_define_class_cmethod(vm, string_class.clone(), "new", Box::new(mrb_string_new));
-
     mrb_define_cmethod(vm, string_class.clone(), "+", Box::new(mrb_string_add));
     mrb_define_cmethod(vm, string_class.clone(), "*", Box::new(mrb_string_mul));
     mrb_define_cmethod(vm, string_class.clone(), "<<", Box::new(mrb_string_append));
@@ -51,7 +49,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         "chomp!",
         Box::new(mrb_string_chomp_self),
     );
-    mrb_define_cmethod(vm, string_class.clone(), "dup", Box::new(mrb_string_dup));
     mrb_define_cmethod(
         vm,
         string_class.clone(),
@@ -232,6 +229,14 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         "__ENCODING__",
         Box::new(|_, _| Ok(text("UTF-8"))),
     );
+    mrb_define_cmethod(vm, string_class.clone(), "initialize", Box::new(initialize));
+    mrb_define_cmethod(
+        vm,
+        string_class.clone(),
+        "initialize_copy",
+        Box::new(replace),
+    );
+    mrb_define_cmethod(vm, string_class.clone(), "replace", Box::new(replace));
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -239,16 +244,12 @@ pub fn mrb_string_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObje
     Ok(Rc::new(RObject::string(format!("\"{}\"", this))))
 }
 
-pub fn mrb_string_new(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let mut args = args;
-    if !args.is_empty() && args.last().unwrap().is_nil() {
-        args = &args[..args.len() - 1];
+pub fn mrb_string_new(_vm: &mut VM, args: &[Value]) -> ResultValue {
+    match args {
+        [] => Ok(text("")),
+        [s] => Ok(string(data(s)?, s.string_is_utf8()?)),
+        _ => Err(Error::ArgumentError("expected 0..1 arguments".into())),
     }
-    if args.is_empty() {
-        return Ok(Rc::new(RObject::string("".to_string())));
-    }
-    let s: String = args[0].as_ref().try_into()?;
-    Ok(Rc::new(RObject::string(s)))
 }
 
 fn bytes_of<const N: usize>(value: &[u8], cursor: usize) -> Result<[u8; N], Error> {
@@ -511,11 +512,6 @@ fn mrb_string_chomp_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObjec
     } else {
         Ok(RObject::nil_rc())
     }
-}
-
-fn mrb_string_dup(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    Ok(Rc::new(RObject::string(this)))
 }
 
 fn mrb_string_empty(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -824,4 +820,23 @@ fn boundaries(s: &[u8], utf8: bool) -> Vec<usize> {
         result.push(cursor);
     }
     result
+}
+
+fn replace(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    let source = arg(args)?;
+    let bytes = data(source)?;
+    *this.string_borrow_mut()? = bytes;
+    if let RValue::String(_, flag) = &this.value {
+        flag.set(source.string_is_utf8()?);
+    }
+    Ok(this)
+}
+
+fn initialize(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let args = vm.native_args(args);
+    if args.is_empty() {
+        return vm.getself();
+    }
+    replace(vm, args)
 }
