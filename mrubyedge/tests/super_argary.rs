@@ -205,6 +205,34 @@ fn explicit_super_decodes_positional_and_keyword_counts_independently() {
 }
 
 #[test]
+fn bare_super_forwards_keyword_dictionary_and_block() {
+    let code = r#"
+    class A
+      def f(*rest, k:)
+        return k unless block_given?
+        yield(rest, k)
+      end
+    end
+    class B < A
+      def f(*rest, k:)
+        super
+      end
+    end
+
+    def test_main
+      b = B.new
+      with_block = b.f(1, 2, k: 3) { |args, k| 100*args[0] + 10*args[1] + k }
+      [with_block, b.f(k: 4)]
+    end
+    "#;
+    let results: Vec<i64> = run_vec(code, "sa_keyword_block")
+        .iter()
+        .map(|v| v.as_ref().try_into().unwrap())
+        .collect();
+    assert_eq!(results, [123, 4]);
+}
+
+#[test]
 fn bare_super_in_block_forwards_enclosing_method_args() {
     let code = r#"
     class A

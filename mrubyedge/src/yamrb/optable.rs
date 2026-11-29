@@ -1645,8 +1645,8 @@ pub(crate) fn op_call(vm: &mut VM, _operand: &Fetched) -> Result<(), Error> {
 
 /// Packs the current method's positional arguments into an array for a bare
 /// `super` (ARGARY). The packed layout: required args, the rest array's
-/// elements when `r` is set, then post-required args; the block register and
-/// the keyword dictionary follow the positionals.
+/// elements when `r` is set, then post-required args. The optional keyword
+/// dictionary and the block follow the positionals in both register layouts.
 pub(crate) fn op_argary(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bs()?;
     let a = a as usize;
@@ -1701,12 +1701,14 @@ pub(crate) fn op_argary(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         args.push(read(vm, lv, post_base + i)?);
     }
 
-    let block = read(vm, lv, post_base + m2).unwrap_or_else(|_| RObject::nil_rc());
+    let after_positionals = post_base + m2;
     let kw = if kd {
-        Some(read(vm, lv, post_base + m2 + 1)?)
+        Some(read(vm, lv, after_positionals)?)
     } else {
         None
     };
+    let block =
+        read(vm, lv, after_positionals + usize::from(kd)).unwrap_or_else(|_| RObject::nil_rc());
 
     vm.current_regs()[a].replace(RObject::array(args).to_refcount_assigned());
     if let Some(kw) = kw {
@@ -1714,6 +1716,22 @@ pub(crate) fn op_argary(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     }
     vm.current_regs()[a + 1 + usize::from(kd)].replace(block);
     Ok(())
+}
+
+#[test]
+fn argary_places_the_keyword_dictionary_before_the_block() {
+    // Some compilers rebuild the keyword hash and reload the block after
+    // ARGARY. Check its output before either register can be overwritten.
+    let mut vm = VM::empty();
+    let kwargs = RObject::hash(RHashMap::default()).to_refcount_assigned();
+    vm.current_regs()[1].replace(kwargs.clone());
+    vm.current_regs()[2].replace(RObject::nil_rc());
+    op_argary(&mut vm, &Fetched::BS(3, 1 << 4)).unwrap();
+    assert!(Rc::ptr_eq(&vm.get_current_regs_cloned(4).unwrap(), &kwargs));
+    assert!(matches!(
+        vm.get_current_regs_cloned(5).unwrap().value,
+        RValue::Nil
+    ));
 }
 
 pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
