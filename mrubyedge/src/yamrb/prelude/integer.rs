@@ -178,10 +178,15 @@ fn mrb_integer_inspect(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>,
 
 fn mrb_integer_times(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: i64 = vm.getself()?.as_ref().try_into()?;
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
+    let block = vm
+        .native_block
+        .clone()
+        .ok_or_else(|| Error::TaggedError("LocalJumpError".into(), "no block given".into()))?;
     for i in 0..this {
-        let block = args[0].clone();
-        let args = vec![RObject::integer_rc(i)];
-        if let Some(v) = mrb_call_block_breakable(vm, block, None, &args)? {
+        if let Some(v) =
+            mrb_call_block_breakable(vm, block.clone(), None, &[RObject::integer_rc(i)])?
+        {
             return Ok(v);
         }
     }
@@ -200,19 +205,19 @@ fn mrb_integer_mod(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Err
 
 fn mrb_integer_bitref(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: i64 = vm.getself()?.as_ref().try_into()?;
-    let index: i64 = args[0].as_ref().try_into()?;
+    let index = as_integer(arg(args)?)?;
 
     if index < 0 {
         return Ok(RObject::integer_rc(0));
     }
 
-    let bit = (this >> index) & 1;
+    let bit = (this >> index.min(63)) & 1;
     Ok(RObject::integer_rc(bit))
 }
 
 fn mrb_integer_negative(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: i64 = vm.getself()?.as_ref().try_into()?;
-    Ok(RObject::integer_rc(-this))
+    checked_integer(this.checked_neg())
 }
 
 fn mrb_integer_power(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -232,19 +237,25 @@ fn mrb_integer_power(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
 
 fn mrb_integer_and(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let lhs: i64 = vm.getself()?.as_ref().try_into()?;
-    let rhs: i64 = args[0].as_ref().try_into()?;
+    let RValue::Integer(rhs) = arg(args)?.value else {
+        return Err(Error::TypeMismatch);
+    };
     Ok(RObject::integer_rc(lhs & rhs))
 }
 
 fn mrb_integer_or(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let lhs: i64 = vm.getself()?.as_ref().try_into()?;
-    let rhs: i64 = args[0].as_ref().try_into()?;
+    let RValue::Integer(rhs) = arg(args)?.value else {
+        return Err(Error::TypeMismatch);
+    };
     Ok(RObject::integer_rc(lhs | rhs))
 }
 
 fn mrb_integer_xor(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let lhs: i64 = vm.getself()?.as_ref().try_into()?;
-    let rhs: i64 = args[0].as_ref().try_into()?;
+    let RValue::Integer(rhs) = arg(args)?.value else {
+        return Err(Error::TypeMismatch);
+    };
     Ok(RObject::integer_rc(lhs ^ rhs))
 }
 
@@ -254,30 +265,16 @@ fn mrb_integer_not(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Er
 }
 
 fn mrb_integer_lshift(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let lhs: i64 = vm.getself()?.as_ref().try_into()?;
-    let rhs: i64 = args[0].as_ref().try_into()?;
-
-    if rhs < 0 {
-        return Err(Error::ArgumentError("negative shift count".to_string()));
-    }
-
-    Ok(RObject::integer_rc(lhs << rhs))
+    shift(vm, args, true)
 }
 
 fn mrb_integer_rshift(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let lhs: i64 = vm.getself()?.as_ref().try_into()?;
-    let rhs: i64 = args[0].as_ref().try_into()?;
-
-    if rhs < 0 {
-        return Err(Error::ArgumentError("negative shift count".to_string()));
-    }
-
-    Ok(RObject::integer_rc(lhs >> rhs))
+    shift(vm, args, false)
 }
 
 fn mrb_integer_abs(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: i64 = vm.getself()?.as_ref().try_into()?;
-    Ok(RObject::integer_rc(this.abs()))
+    checked_integer(this.checked_abs())
 }
 
 fn mrb_integer_to_i(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -286,7 +283,7 @@ fn mrb_integer_to_i(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
 
 fn mrb_integer_to_f(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: i64 = vm.getself()?.as_ref().try_into()?;
-    Ok(Rc::new(RObject::float(this as f64)))
+    Ok(numeric::float_value(this as f64))
 }
 
 fn mrb_integer_chr(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -353,4 +350,21 @@ fn round_integer(vm: &mut VM, args: &[Rc<RObject>], mode: &str) -> Result<Rc<ROb
         _ => q,
     };
     checked_integer(i64::try_from(q * scale).ok())
+}
+
+fn shift(vm: &mut VM, args: &[Rc<RObject>], left: bool) -> Result<Rc<RObject>, Error> {
+    let n: i64 = vm.getself()?.as_ref().try_into()?;
+    let distance = as_integer(arg(args)?)?;
+    let bits = distance.unsigned_abs();
+    if left == (distance >= 0) {
+        if n == 0 {
+            return Ok(RObject::integer_rc(0));
+        }
+        if bits >= 64 {
+            return Err(Error::RangeError("integer overflow".into()));
+        }
+        checked_integer(i64::try_from(i128::from(n) << bits).ok())
+    } else {
+        Ok(RObject::integer_rc(n >> bits.min(63)))
+    }
 }
