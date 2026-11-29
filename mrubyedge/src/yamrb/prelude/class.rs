@@ -228,3 +228,13 @@ fn test_class_attr_accessor() {
     let ret: i64 = ret.as_ref().try_into().expect("obj.foo must be integer");
     assert_eq!(ret, 557188);
 }
+
+pub(crate) fn inherits(class: &Rc<RClass>, ancestor: &Rc<RClass>) -> bool {
+    std::iter::successors(Some(class.clone()), |c| c.super_class.clone())
+        .any(|c| Rc::ptr_eq(&c, ancestor))
+}
+
+pub(crate) fn instance_type(class: &Rc<RClass>) -> Option<RType> {
+    std::iter::successors(Some(class.clone()), |c| c.super_class.clone())
+        .find_map(|c| c.instance_type.get())
+}

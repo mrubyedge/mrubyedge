@@ -111,6 +111,7 @@ type IvarSlot = Option<(Rc<str>, u64, Rc<RObject>)>;
 /// (the attr accessors compute each key's hash once).
 #[derive(Debug, Clone)]
 pub struct IvarMap {
+    class: Option<Rc<RClass>>,
     frozen: bool,
     slots: Vec<IvarSlot>,
     len: usize,
@@ -120,6 +121,7 @@ impl IvarMap {
     pub fn new() -> Self {
         Self {
             frozen: false,
+            class: None,
             slots: Vec::new(),
             len: 0,
         }
@@ -252,6 +254,11 @@ thread_local! {
 }
 
 impl RObject {
+    pub fn with_class(mut self, class: Rc<RClass>) -> Self {
+        self.ivar.get_mut().class = Some(class);
+        self
+    }
+
     pub fn check_frozen(&self) -> Result<(), Error> {
         if self.is_frozen() {
             Err(Error::TaggedError(
@@ -614,6 +621,9 @@ impl RObject {
     }
 
     pub fn get_class(&self, vm: &VM) -> Rc<RClass> {
+        if let Some(class) = &self.ivar.borrow().class {
+            return class.clone();
+        }
         match &self.value {
             RValue::Class(_) => vm.get_class_by_name("Class"),
             RValue::Module(_) => vm.get_class_by_name("Module"),
@@ -666,6 +676,9 @@ impl RObject {
     }
 
     pub(crate) fn initialize_or_get_singleton_class(self: &Rc<Self>, vm: &mut VM) -> Rc<RClass> {
+        if matches!(self.tt, RType::Class | RType::Module) {
+            return self.initialize_or_get_singleton_class_for_class(vm);
+        }
         // immediates are shared flyweights; caching a singleton class on one
         // would leak to every instance of that value. Build a throwaway class
         // instead.
@@ -681,23 +694,18 @@ impl RObject {
     }
 
     fn build_singleton_class(self: &Rc<Self>, vm: &mut VM) -> Rc<RClass> {
-        let class_name = {
-            let inspect = mrb_call_inspect(vm, self.clone());
-            match inspect {
-                Ok(inspect) => inspect
-                    .as_ref()
-                    .try_into()
-                    .unwrap_or_else(|_| "<Singleton Class - unknown inspect type>".to_string()),
-                Err(e) => format!("<Singleton Class - inspect error: {:?}>", e),
-            }
-        };
-
+        let class_name = format!(
+            "#<Class:#<{}:{:p}>>",
+            self.get_class(vm).full_name(),
+            Rc::as_ptr(self)
+        );
         let parent_module = self.get_class(vm).parent.borrow().clone();
         let sclass = Rc::new(RClass::new_singleton(
             &class_name,
             Some(self.get_class(vm).clone()),
             parent_module.clone(),
         ));
+        sclass.attached.replace(Some(Rc::downgrade(self)));
         sclass.update_module_weakref();
         sclass
     }
@@ -713,13 +721,10 @@ impl RObject {
         let class = match &self.value {
             RValue::Class(c) => c.clone(),
             RValue::Module(m) => {
-                // Metaclass chain: singleton(Module), mirroring how class
-                // singletons chain to their superclass metaclass.
-                let module_class = vm.get_class_by_name("Module");
-                let parent_obj = RObject::class(module_class.clone(), vm);
-                let super_class = parent_obj.initialize_or_get_singleton_class_for_class(vm);
+                let super_class = vm.get_class_by_name("Module");
                 let class_name = format!("#<Module:{}>", m.sym_id.name);
                 let sclass = Rc::new(RClass::new_singleton(&class_name, Some(super_class), None));
+                sclass.attached.replace(Some(Rc::downgrade(self)));
                 sclass.update_module_weakref();
                 self.set_singleton_class(Some(sclass.clone()));
                 return sclass;
@@ -741,6 +746,7 @@ impl RObject {
             Some(super_class),
             parent_module.clone(),
         ));
+        sclass.attached.replace(Some(Rc::downgrade(self)));
         sclass.update_module_weakref();
 
         self.set_singleton_class(Some(sclass.clone()));
@@ -754,6 +760,9 @@ impl RObject {
     pub fn singleton_or_this_class(self: &Rc<Self>, vm: &mut VM) -> Rc<RClass> {
         if let Some(sclass) = self.get_singleton_class() {
             return sclass;
+        }
+        if matches!(&self.value, RValue::Class(_)) {
+            return self.initialize_or_get_singleton_class_for_class(vm);
         }
         self.get_class(vm)
     }
@@ -1319,6 +1328,8 @@ impl From<Rc<RModule>> for RObject {
 /// Attributes and methods required for Class implementation are stored in the associated RModule.
 #[derive(Debug, Clone)]
 pub struct RClass {
+    pub(crate) instance_type: Cell<Option<RType>>,
+    pub(crate) attached: RefCell<Option<Weak<RObject>>>,
     pub module: Rc<RModule>,
     pub super_class: Option<Rc<RClass>>,
     pub singleton_class_ref: RefCell<Option<Rc<RClass>>>,
@@ -1342,6 +1353,8 @@ impl RClass {
             super_class,
             singleton_class_ref,
             is_singleton: false,
+            attached: Default::default(),
+            instance_type: Cell::new(None),
             extended_modules: RefCell::new(Vec::new()),
         }
     }
@@ -1361,6 +1374,8 @@ impl RClass {
             super_class,
             singleton_class_ref,
             is_singleton: true,
+            attached: Default::default(),
+            instance_type: Cell::new(None),
             extended_modules: RefCell::new(Vec::new()),
         }
     }
