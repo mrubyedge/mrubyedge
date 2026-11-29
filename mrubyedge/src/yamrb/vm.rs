@@ -29,7 +29,7 @@ pub(crate) fn fnv_hash(name: &str) -> u64 {
     h.finish()
 }
 
-const MAX_REGS_SIZE: usize = 256;
+const INITIAL_REGISTERS: usize = 256;
 
 #[derive(Debug, Clone)]
 pub enum TargetContext {
@@ -60,8 +60,8 @@ type MethodNameCache = HashMap<(u64, usize, u64), (Rc<RModule>, RProc)>;
 
 #[derive(Debug)]
 pub struct KArgs {
-    pub args: RefCell<RHashMap<RSym, Rc<RObject>>>,
-    pub kwrest_reg: Cell<usize>,
+    /// Ruby keyword dictionaries retain key types and insertion order.
+    pub args: Option<Rc<RObject>>,
     pub upper: Option<Rc<KArgs>>,
 }
 
@@ -90,7 +90,13 @@ pub(crate) struct ExecutionFrame {
     pub id: usize,
     pub return_target: usize,
     pub is_lambda: bool,
+    pub break_scope: Option<std::rc::Weak<Breadcrumb>>,
+    pub special: Rc<RefCell<Option<Rc<RObject>>>>,
     caller_upper: Option<Rc<ENV>>,
+    caller_keywords: Option<Rc<KArgs>>,
+    caller_visibility: Rc<Cell<Visibility>>,
+    caller_nesting: Rc<[Rc<RModule>]>,
+    caller_lexical_scope: TargetContext,
     caller_n_args: usize,
 }
 
@@ -101,7 +107,7 @@ pub struct VM {
     pub bytecode: Vec<u8>,
     pub current_irep: Rc<IREP>,
     pub pc: Cell<usize>,
-    pub regs: [Option<Rc<RObject>>; MAX_REGS_SIZE],
+    pub regs: Vec<Option<Rc<RObject>>>,
     pub current_regs_offset: usize,
     pub current_callinfo: Option<Rc<CALLINFO>>,
     /// Argument count of the running frame. `call_block` hides the callinfo
@@ -116,8 +122,13 @@ pub struct VM {
     /// unwinding cannot invalidate it; the unwinder delivers the break value
     /// when the frame owning that crumb returns.
     pub break_landing: RefCell<Option<(Rc<Breadcrumb>, usize)>>,
-    pub kargs: RefCell<Option<RHashMap<RSym, Rc<RObject>>>>,
+    pub kargs: RefCell<Option<Rc<RObject>>>,
     pub current_kargs: RefCell<Option<Rc<KArgs>>>,
+    pub(crate) native_block: Option<Rc<RObject>>,
+    pub(crate) default_visibility: Rc<Cell<Visibility>>,
+    pub(crate) lexical_nesting: Rc<[Rc<RModule>]>,
+    pub(crate) copying_object: Option<Rc<RObject>>,
+    pub lexical_scope: TargetContext,
     pub target_class: TargetContext,
     pub exception: Option<Rc<RException>>,
     /// Bumped on every constant assignment; per-site constant caches are
@@ -138,7 +149,7 @@ pub struct VM {
     // common class
     pub object_class: Rc<RClass>,
     pub builtin_class_table: RHashMap<&'static str, Rc<RClass>>,
-    pub class_object_table: RHashMap<String, Rc<RObject>>,
+    pub class_object_table: RHashMap<usize, Rc<RObject>>,
 
     pub globals: RHashMap<String, Rc<RObject>>,
     pub consts: RHashMap<String, Rc<RObject>>,
@@ -320,14 +331,16 @@ impl VM {
         let builtin_class_table = RHashMap::default();
         let class_object_table = RHashMap::default();
 
-        let object_class = Rc::new(RClass::new("Object", None, None));
+        let basic = Rc::new(RClass::new("BasicObject", None, None));
+        basic.update_module_weakref();
+        let object_class = Rc::new(RClass::new("Object", Some(basic), None));
         object_class.update_module_weakref();
 
         let id = 1; // TODO generator
         let bytecode = Vec::new();
         let current_irep = irep.clone();
         let pc = Cell::new(0);
-        let regs: [Option<Rc<RObject>>; MAX_REGS_SIZE] = [const { None }; MAX_REGS_SIZE];
+        let regs = vec![None; INITIAL_REGISTERS.max(irep.nregs + 2)];
         let current_regs_offset = 0;
         let current_callinfo = None;
         let current_n_args = Cell::new(0);
@@ -375,10 +388,15 @@ impl VM {
             current_n_args,
             frames: Vec::new(),
             next_frame_id: 0,
+            native_block: None,
+            default_visibility: Rc::new(Cell::new(Visibility::Public)),
+            lexical_nesting: Rc::default(),
+            copying_object: None,
             current_breadcrumb,
             break_landing,
             kargs,
             current_kargs,
+            lexical_scope: target_class.clone(),
             target_class,
             exception,
             const_version,
@@ -509,12 +527,10 @@ impl VM {
             return;
         }
         let mut exception = RException::from_error(self, error);
-        if !error.is_control_flow() {
-            if let Some(name) = native_method {
-                let location = Self::frame_location(&self.current_irep, self.pc.get(), Some(name))
-                    .unwrap_or_else(|| format!("(unknown):0:in {name}"));
-                exception.backtrace.insert(0, location);
-            }
+        if let Some(name) = native_method {
+            let location = Self::frame_location(&self.current_irep, self.pc.get(), Some(name))
+                .unwrap_or_else(|| format!("(unknown):0:in {name}"));
+            exception.backtrace.insert(0, location);
         }
         self.pending_exception = Some(Rc::new(exception));
     }
@@ -538,9 +554,26 @@ impl VM {
             id,
             return_target: id,
             is_lambda: false,
+            break_scope: None,
+            special: Default::default(),
             caller_upper: self.upper.take(),
+            caller_keywords: self.current_kargs.get_mut().take(),
+            caller_visibility: self.default_visibility.clone(),
+            caller_nesting: self.lexical_nesting.clone(),
+            caller_lexical_scope: self.lexical_scope.clone(),
             caller_n_args: self.current_n_args.get(),
         });
+    }
+
+    pub(crate) fn lexical_method(&self) -> Option<Rc<CALLINFO>> {
+        let current = self
+            .current_callinfo
+            .as_ref()
+            .or_else(|| self.suspended_callinfos.last());
+        if let Some(method) = current.filter(|ci| ci.method_owner.is_some()) {
+            return Some(method.clone());
+        }
+        self.upper.as_ref().and_then(|env| env.method.clone())
     }
 
     pub(crate) fn frame_id(&self) -> usize {
@@ -554,12 +587,37 @@ impl VM {
             .return_target
     }
 
+    /// The last-line special is local to a method and shared by the blocks
+    /// created in that scope, including after the method has returned.
+    pub fn last_line(&self) -> Rc<RObject> {
+        self.frames
+            .last()
+            .and_then(|f| f.special.borrow().clone())
+            .unwrap_or_else(RObject::nil_rc)
+    }
+
+    pub fn set_last_line(&self, value: Rc<RObject>) {
+        if let Some(frame) = self.frames.last() {
+            *frame.special.borrow_mut() = (!value.is_nil()).then_some(value);
+        }
+    }
+
     pub(crate) fn capture_env(&mut self) -> Rc<ENV> {
         let id = self.frame_id();
         if let Some(env) = self.cur_env.get(&id) {
             return env.clone();
         }
         let env = Rc::new(ENV {
+            // The lexical home survives return, but a closure must not retain
+            // the dynamic call stack of the invocation that created it.
+            method: self.lexical_method().map(|ci| {
+                Rc::new(CALLINFO {
+                    prev: None,
+                    ..(*ci).clone()
+                })
+            }),
+            special: self.frames.last().unwrap().special.clone(),
+            nlocals: self.current_irep.nlocals,
             __irep_id: self.current_irep.__id,
             upper: self.upper.clone(),
             current_regs_offset: self.current_regs_offset,
@@ -574,22 +632,18 @@ impl VM {
     pub(crate) fn leave_frame(&mut self) {
         let frame = self.frames.pop().expect("active execution frame");
         if let Some(env) = self.cur_env.remove(&frame.id) {
-            let nregs = self.current_irep.nregs;
-            env.capture_no_clone(self.current_regs()[..nregs].to_vec());
-            // Avoid a frame owning a Proc which owns that same environment.
-            if let Some(slots) = env.captured.borrow_mut().as_mut() {
-                for slot in slots {
-                    if matches!(slot.as_ref().map(|v| &v.value), Some(RValue::Proc(p))
-                        if p.environ.as_ref().is_some_and(|e| Rc::ptr_eq(e, &env)))
-                    {
-                        *slot = None;
-                    }
-                }
-            }
+            env.capture_no_clone(self.current_regs()[..env.nlocals].to_vec());
             env.expire();
         }
         self.has_env_ref.remove(&frame.id);
         self.upper = frame.caller_upper;
+        // A frame can exit by returning, raising, or transferring control from
+        // a block. Restore the caller even if this IREP never executed ENTER.
+        *self.current_kargs.get_mut() = frame.caller_keywords;
+        self.kargs.get_mut().take();
+        self.default_visibility = frame.caller_visibility;
+        self.lexical_nesting = frame.caller_nesting;
+        self.lexical_scope = frame.caller_lexical_scope;
         self.current_n_args.set(frame.caller_n_args);
     }
 
@@ -601,6 +655,7 @@ impl VM {
         self.enter_frame();
         self.current_irep = self.irep.clone();
         self.pc.set(0);
+        self.initialize_locals(1);
 
         let upper = self.current_breadcrumb.take();
         let new_breadcrumb = Rc::new(Breadcrumb {
@@ -644,6 +699,7 @@ impl VM {
         // Class/Module in regs[0] would make top-level constant assignments
         // land in the previous script's namespace.
         self.current_regs()[0] = None;
+        self.initialize_locals(1);
 
         let upper = self.current_breadcrumb.take();
         let new_breadcrumb = Rc::new(Breadcrumb {
@@ -681,7 +737,6 @@ impl VM {
 
         loop {
             if unwinding && let Some(e) = self.exception.clone() {
-                let operand = insn::Fetched::B(0);
                 // A break lands on the send recorded by OP_BREAK (see
                 // `break_landing`): unwind until the frame owning that crumb
                 // returns, then deliver the value into its return register.
@@ -727,7 +782,8 @@ impl VM {
                 let landed_on_anchor = break_landing.as_ref().is_some_and(|(target, _)| {
                     crumb_before.as_ref().is_some_and(|b| Rc::ptr_eq(b, target))
                 });
-                if op_return(self, &operand).is_err() {
+                let receiver = self.current_regs()[0].clone();
+                if super::optable::do_return(self, receiver).is_err() {
                     // The native caller restores its own register window and
                     // propagates the transfer. Never unwind through it here.
                     break;
@@ -777,7 +833,7 @@ impl VM {
                 }
                 eprintln!(
                     "{:?}: {:?} (pos={} len={})",
-                    op.code, &operand, op.pos, op.len
+                    op.code, operand, op.pos, op.len
                 );
             }
 
@@ -814,7 +870,7 @@ impl VM {
         retval
     }
 
-    fn find_unwind_handler(&self, error: &Error) -> Option<usize> {
+    pub(crate) fn find_unwind_handler(&self, error: &Error) -> Option<usize> {
         // PC points after the interrupted instruction. Jumps only run handlers
         // whose protected range they leave; returns and breaks skip rescues.
         let pc = self.pc.get();
@@ -832,20 +888,39 @@ impl VM {
             .map(|ch| ch.target)
     }
 
+    pub(crate) fn ensure_registers(&mut self, count: usize) {
+        let end = self.current_regs_offset + count;
+        if end > self.regs.len() {
+            self.regs.resize(end.max(self.regs.len() * 2), None);
+        }
+    }
+
     pub(crate) fn current_regs(&mut self) -> &mut [Option<Rc<RObject>>] {
+        self.ensure_registers(self.current_irep.nregs + 2);
         &mut self.regs[self.current_regs_offset..]
     }
 
+    /// Locals without explicit assignments start at nil, even when a new
+    /// frame reuses registers previously occupied by another method.
+    pub(crate) fn initialize_locals(&mut self, supplied: usize) {
+        let nlocals = self.current_irep.nlocals;
+        if supplied < nlocals {
+            self.current_regs()[supplied..nlocals].fill(Some(RObject::nil_rc()));
+        }
+    }
+
     pub(crate) fn get_current_regs_cloned(&mut self, i: usize) -> Result<Rc<RObject>, Error> {
-        self.current_regs()[i]
-            .clone()
-            .ok_or_else(|| Error::internal(format!("register {} is not assigned", i)))
+        self.current_regs()
+            .get(i)
+            .map(|slot| slot.clone().unwrap_or_else(RObject::nil_rc))
+            .ok_or_else(|| Error::internal(format!("invalid register {i}")))
     }
 
     pub(crate) fn take_current_regs(&mut self, i: usize) -> Result<Rc<RObject>, Error> {
-        self.current_regs()[i]
-            .take()
-            .ok_or_else(|| Error::internal(format!("register {} is not assigned", i)))
+        self.current_regs()
+            .get_mut(i)
+            .map(|slot| slot.take().unwrap_or_else(RObject::nil_rc))
+            .ok_or_else(|| Error::internal(format!("invalid register {i}")))
     }
 
     /// Returns the current `self` object from register 0, or an error if it has
@@ -862,16 +937,64 @@ impl VM {
             .expect("self is not assigned")
     }
 
+    pub(crate) fn enter_proc_scope(&mut self, proc: &RProc) {
+        if let Some(target) = &proc.lexical_target {
+            self.lexical_scope = target.clone();
+            self.lexical_nesting = proc.lexical_nesting.clone();
+        }
+        self.default_visibility = proc.visibility_scope.clone().unwrap_or_default();
+        if let Some(target) = &proc.definition_target {
+            self.target_class = target.clone();
+        }
+    }
+
+    pub(crate) fn invoke_native(
+        &mut self,
+        func: &RFn,
+        args: &[Rc<RObject>],
+        block: Option<Rc<RObject>>,
+    ) -> Result<Rc<RObject>, Error> {
+        let prev = std::mem::replace(&mut self.native_block, block);
+        let result = func(self, args);
+        self.native_block = prev;
+        result
+    }
+
+    pub(crate) fn keyword_hash(&self) -> Option<Rc<RObject>> {
+        self.current_kargs
+            .borrow()
+            .as_ref()
+            .and_then(|kw| kw.args.clone())
+    }
+
+    pub(crate) fn forward_keywords(&self) {
+        self.kargs.replace(self.keyword_hash());
+    }
+
+    pub(crate) fn native_args<'a>(&self, args: &'a [Rc<RObject>]) -> &'a [Rc<RObject>] {
+        if self.native_block.is_some() && !args.is_empty() {
+            &args[..args.len() - 1]
+        } else {
+            args
+        }
+    }
+
+    /// Keyword arguments with names, for Rust-defined methods. The Ruby VM
+    /// retains the original dictionary, including keys that have no name.
     pub fn get_kwargs(&self) -> Option<RHashMap<String, Rc<RObject>>> {
-        let kwargs = self.current_kargs.borrow().clone();
-        kwargs.map(|kargs| {
-            kargs
-                .args
-                .borrow()
-                .iter()
-                .map(|(k, v)| (k.name.clone(), v.clone()))
-                .collect()
-        })
+        let context = self.current_kargs.borrow();
+        let keywords = context.as_ref()?.args.as_ref();
+        let mut names = RHashMap::default();
+        if let Some(hash) = keywords
+            && let RValue::Hash(entries) = &hash.value
+        {
+            for (key, value) in entries.borrow().values() {
+                if let Ok(name) = key.intern() {
+                    names.insert(name.name, value.clone());
+                }
+            }
+        }
+        Some(names)
     }
 
     pub(crate) fn register_fn(&mut self, f: RFn) -> usize {
@@ -931,7 +1054,9 @@ impl VM {
         class.update_module_weakref();
 
         let object = RObject::class(class.clone(), self);
-        self.consts.insert(name.to_string(), object.clone());
+        if parent_module.is_none() {
+            self.consts.insert(name.to_string(), object.clone());
+        }
         if let Some(parent) = parent_module {
             parent
                 .consts
@@ -964,8 +1089,10 @@ impl VM {
         if let Some(ref parent) = parent_module {
             module.parent.replace(Some(parent.clone()));
         }
-        let object = RObject::module(module.clone()).to_refcount_assigned();
-        self.consts.insert(name.to_string(), object.clone());
+        let object = RObject::class_or_module(module.clone(), self);
+        if parent_module.is_none() {
+            self.consts.insert(name.to_string(), object.clone());
+        }
         if let Some(parent) = parent_module {
             parent.consts.borrow_mut().insert(name.to_string(), object);
         } else {
@@ -1232,6 +1359,7 @@ pub struct ConstCacheEntry {
     /// Namespace the constant was resolved through, by identity; guards the
     /// same site against seeing a different lexical scope.
     pub ns: Option<Rc<RModule>>,
+    pub nesting: Rc<[Rc<RModule>]>,
     pub value: Rc<RObject>,
 }
 
@@ -1302,6 +1430,9 @@ pub struct CALLINFO {
 
 #[derive(Debug, Clone)]
 pub struct ENV {
+    pub(crate) method: Option<Rc<CALLINFO>>,
+    pub special: Rc<RefCell<Option<Rc<RObject>>>>,
+    pub nlocals: usize,
     pub __irep_id: usize,
     pub upper: Option<Rc<ENV>>,
     pub captured: RefCell<Option<Vec<Option<Rc<RObject>>>>>,

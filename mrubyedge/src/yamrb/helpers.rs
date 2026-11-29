@@ -3,11 +3,12 @@ use std::rc::Rc;
 use crate::{Error, yamrb::vm::Breadcrumb};
 
 use super::{
-    optable::push_callinfo,
+    optable::{kwarg_op_enter, kwarg_op_return, push_callinfo},
     value::{
-        FastOp, InlineAttr, RClass, RFn, RModule, RObject, RProc, RSym, RValue, resolve_method,
+        AsModule, FastOp, InlineAttr, RClass, RFn, RModule, RObject, RProc, RSym, RValue,
+        resolve_method,
     },
-    vm::VM,
+    vm::{TargetContext, VM},
 };
 
 fn call_block(
@@ -33,9 +34,18 @@ fn call_block(
     let prev_n_args = vm.current_n_args.get();
     push_callinfo(vm, method_id, args.len(), method_owner, return_register);
 
+    vm.enter_proc_scope(&block);
     if !is_method {
         let frame = vm.frames.last_mut().unwrap();
         frame.is_lambda = block.is_lambda;
+        frame.break_scope = block
+            .break_scope
+            .as_ref()
+            .and_then(|cell| cell.get())
+            .cloned();
+        if let Some(env) = &block.environ {
+            frame.special = env.special.clone();
+        }
         frame.return_target = block.return_target.unwrap_or(frame.id);
     }
 
@@ -51,23 +61,23 @@ fn call_block(
         vm.suspended_callinfos.push(ci.clone());
     }
 
-    // Since call_block does not move the registers offset,
-    // keep the state before the call.
-    let prev_self = vm.current_regs()[0].replace(recv);
-
-    let mut prev_args = vec![];
-    for (i, arg) in args.iter().enumerate() {
-        let old = vm.current_regs()[i + 1].replace(arg.clone());
-        prev_args.push(old);
+    // Native-to-Ruby calls have no bytecode send register to reuse. Place
+    // the callee after the caller's live window so nested calls and open
+    // closures always see their own locals.
+    vm.current_regs_offset += vm.current_irep.nregs.max(2);
+    let window = irep.nregs.max(args.len() + 2);
+    vm.ensure_registers(window);
+    let regs = &mut vm.regs[vm.current_regs_offset..][..window];
+    regs.fill(None);
+    regs[0] = Some(recv);
+    for (slot, arg) in regs[1..].iter_mut().zip(args) {
+        *slot = Some(arg.clone());
     }
-
-    // Keep the block separate from positional arguments, including when it
-    // is absent, and restore the caller's register after the call.
-    let prev_block = vm.current_regs()[args.len() + 1]
-        .replace(passed_block.unwrap_or_else(|| Rc::new(RObject::nil())));
+    regs[args.len() + 1] = Some(passed_block.unwrap_or_else(RObject::nil_rc));
 
     vm.pc.set(0);
     vm.current_irep = irep;
+    vm.initialize_locals(args.len() + 2);
     // The callee's environ becomes the active upper env, but the caller's must
     // be restored on return. Deriving the restore from the callee's environ
     // chain used to clobber `vm.upper` to `None` after native->Ruby calls,
@@ -88,20 +98,7 @@ fn call_block(
         vm.suspended_callinfos.pop();
     }
 
-    if let Some(prev) = prev_self {
-        vm.current_regs()[0].replace(prev);
-    } else {
-        vm.current_regs()[0].take();
-    }
-    for (i, prev_arg) in prev_args.into_iter().enumerate() {
-        if let Some(prev) = prev_arg {
-            vm.current_regs()[i + 1].replace(prev);
-        } else {
-            vm.current_regs()[i + 1].take();
-        }
-    }
-
-    vm.current_regs()[args.len() + 1] = prev_block;
+    vm.regs[vm.current_regs_offset..][..window].fill(None);
     vm.current_n_args.set(prev_n_args);
 
     if let Some(ci) = old_callinfo {
@@ -148,10 +145,37 @@ pub fn mrb_call_block(
     args: &[Rc<RObject>],
     return_register: usize,
 ) -> Result<Rc<RObject>, Error> {
-    let block = match &block.value {
+    invoke_block(vm, block, recv, args, None, return_register, None)
+}
+
+pub(crate) fn mrb_call_block_under(
+    vm: &mut VM,
+    block: Rc<RObject>,
+    recv: Rc<RObject>,
+    args: &[Rc<RObject>],
+    target: TargetContext,
+) -> Result<Rc<RObject>, Error> {
+    invoke_block(vm, block, Some(recv), args, None, 0, Some(target))
+}
+
+pub(crate) fn invoke_block(
+    vm: &mut VM,
+    block: Rc<RObject>,
+    recv: Option<Rc<RObject>>,
+    args: &[Rc<RObject>],
+    passed_block: Option<Rc<RObject>>,
+    return_register: usize,
+    target: Option<TargetContext>,
+) -> Result<Rc<RObject>, Error> {
+    let mut block = match &block.value {
         RValue::Proc(p) => p.clone(),
-        _ => panic!("Not a block"),
+        _ => return Err(Error::TypeMismatch),
     };
+    let old_visibility = vm.default_visibility.clone();
+    if let Some(target) = target {
+        block.definition_target = Some(target);
+        block.visibility_scope = Some(Rc::default());
+    }
     let recv = match recv {
         Some(r) => r,
         None => block
@@ -168,7 +192,18 @@ pub fn mrb_call_block(
     });
     vm.current_breadcrumb.replace(new_breadcrumb);
     let res = if block.is_rb_func {
-        call_block(vm, block, recv, args, None, None, return_register)
+        call_block(vm, block, recv, args, passed_block, None, return_register)
+    } else if let Some(callback) = block.native_callback {
+        let mut native_args = args.to_vec();
+        if let Some(explicit) = &passed_block {
+            native_args.push(explicit.clone());
+        }
+        let previous_self = vm.current_regs()[0].replace(recv);
+        kwarg_op_enter(vm);
+        let result = vm.invoke_native(&callback.0, &native_args, passed_block);
+        kwarg_op_return(vm);
+        vm.current_regs()[0] = previous_self;
+        result
     } else if block.is_fnblock {
         let func = vm.pop_fnblock()?;
         let res = func(vm, args);
@@ -183,7 +218,35 @@ pub fn mrb_call_block(
     if let Some(upper) = &cur.as_ref().upper {
         vm.current_breadcrumb.replace(upper.clone());
     }
+    vm.default_visibility = old_visibility;
     res
+}
+
+/// Creates a Proc whose Rust closure and captures live as long as the Proc.
+/// An explicit block is appended to the arguments, as for native methods.
+pub fn mrb_native_proc(vm: &mut VM, callback: RFn) -> Result<Rc<RObject>, Error> {
+    let proc = RProc {
+        break_scope: None,
+        lexical_target: None,
+        lexical_nesting: Rc::default(),
+        visibility_scope: None,
+        definition_target: None,
+        is_lambda: false,
+        return_target: None,
+        unimplemented: false,
+        is_rb_func: false,
+        is_fnblock: true,
+        native_callback: Some(super::value::NativeCallback(Rc::new(callback))),
+        sym_id: None,
+        next: None,
+        irep: None,
+        func: None,
+        environ: None,
+        block_self: Some(vm.getself()?),
+        fast_op: None,
+        inline_attr: None,
+    };
+    Ok(RObject::proc(proc).to_refcount_assigned())
 }
 
 /// Runs one iteration of a block for a native iterator. A `break` inside the
@@ -200,6 +263,16 @@ pub fn mrb_call_block_breakable(
     match mrb_call_block(vm, block, recv, args, 0) {
         Ok(_) => Ok(None),
         Err(Error::Break(v)) => {
+            if let Some((target, _)) = vm.break_landing.borrow().as_ref()
+                && !vm
+                    .current_breadcrumb
+                    .as_ref()
+                    .is_some_and(|here| Rc::ptr_eq(here, target))
+            {
+                // A forwarded block can break out of a Ruby method above
+                // this native iterator. Only its original send consumes it.
+                return Err(Error::Break(v));
+            }
             vm.exception.take();
             vm.break_landing.take();
             Ok(Some(v))
@@ -288,10 +361,12 @@ pub fn mrb_funcall_with_block(
         let prev = vm.current_regs()[0].replace(recv.clone());
         let func = vm.fn_table.get(method.func.unwrap()).unwrap();
         let mut native_args = args.to_vec();
-        if let Some(block) = block {
-            native_args.push(block);
+        if let Some(block) = &block {
+            native_args.push(block.clone());
         }
-        let res = func(vm, &native_args);
+        kwarg_op_enter(vm);
+        let res = vm.invoke_native(&func, &native_args, block);
+        kwarg_op_return(vm);
         if let Err(error) = &res {
             vm.prepare_exception(error, Some(name));
         }
@@ -351,6 +426,30 @@ pub fn mrb_call_p(vm: &mut VM, recv: Rc<RObject>) {
     eprintln!("{}", inspect);
 }
 
+fn native_method(vm: &mut VM, name: &str, cmethod: RFn) -> RProc {
+    RProc {
+        break_scope: None,
+        lexical_target: None,
+        lexical_nesting: Rc::default(),
+        visibility_scope: None,
+        definition_target: None,
+        is_lambda: false,
+        return_target: None,
+        unimplemented: false,
+        is_rb_func: false,
+        is_fnblock: false,
+        native_callback: None,
+        sym_id: Some(RSym::new(name.to_string())),
+        next: None,
+        irep: None,
+        func: Some(vm.register_fn(cmethod)),
+        environ: None,
+        block_self: None,
+        fast_op: None,
+        inline_attr: None,
+    }
+}
+
 /// Defines a C method (native Rust function) on a Ruby class.
 ///
 /// # Arguments
@@ -359,83 +458,37 @@ pub fn mrb_call_p(vm: &mut VM, recv: Rc<RObject>) {
 /// * `klass` - The class to define the method on
 /// * `name` - The name of the method
 /// * `cmethod` - The native Rust function to bind as a method
-pub fn mrb_define_cmethod(vm: &mut VM, klass: Rc<RClass>, name: &str, cmethod: RFn) {
-    let index = vm.register_fn(cmethod);
-    let method = RProc {
-        is_lambda: false,
-        return_target: None,
-        is_rb_func: false,
-        is_fnblock: false,
-        sym_id: Some(RSym::new(name.to_string())),
-        next: None,
-        irep: None,
-        func: Some(index),
-        environ: None,
-        block_self: None,
-        fast_op: None,
-        inline_attr: None,
-    };
-    let mut procs = klass.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+pub fn mrb_define_cmethod(vm: &mut VM, klass: impl AsModule, name: &str, cmethod: RFn) {
+    let method = native_method(vm, name, cmethod);
+    mrb_define_method(vm, klass, name, method);
 }
 
 /// Like [`mrb_define_cmethod`], but tags the method as an attribute accessor
 /// so send-site cache hits can run the ivar access inline.
 pub fn mrb_define_cmethod_attr(
     vm: &mut VM,
-    klass: Rc<RClass>,
+    klass: impl AsModule,
     name: &str,
     attr: InlineAttr,
     cmethod: RFn,
 ) {
-    let index = vm.register_fn(cmethod);
-    let method = RProc {
-        is_lambda: false,
-        return_target: None,
-        is_rb_func: false,
-        is_fnblock: false,
-        sym_id: Some(RSym::new(name.to_string())),
-        next: None,
-        irep: None,
-        func: Some(index),
-        environ: None,
-        block_self: None,
-        fast_op: None,
-        inline_attr: Some(Rc::new(attr)),
-    };
-    let mut procs = klass.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    let mut method = native_method(vm, name, cmethod);
+    method.inline_attr = Some(Rc::new(attr));
+    mrb_define_method(vm, klass, name, method);
 }
 
 /// Like [`mrb_define_cmethod`], but tags the method for the inline numeric
 /// send fast path.
 pub fn mrb_define_cmethod_fast(
     vm: &mut VM,
-    klass: Rc<RClass>,
+    klass: impl AsModule,
     name: &str,
     fast_op: FastOp,
     cmethod: RFn,
 ) {
-    let index = vm.register_fn(cmethod);
-    let method = RProc {
-        is_lambda: false,
-        return_target: None,
-        is_rb_func: false,
-        is_fnblock: false,
-        sym_id: Some(RSym::new(name.to_string())),
-        next: None,
-        irep: None,
-        func: Some(index),
-        environ: None,
-        block_self: None,
-        inline_attr: None,
-        fast_op: Some(fast_op),
-    };
-    let mut procs = klass.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    let mut method = native_method(vm, name, cmethod);
+    method.fast_op = Some(fast_op);
+    mrb_define_method(vm, klass, name, method);
 }
 
 /// Defines a Ruby method (RProc) on a Ruby class.
@@ -446,32 +499,17 @@ pub fn mrb_define_cmethod_fast(
 /// * `klass` - The class to define the method on
 /// * `name` - The name of the method
 /// * `method` - The Ruby proc to bind as a method
-pub fn mrb_define_method(vm: &mut VM, klass: Rc<RClass>, name: &str, method: RProc) {
-    let mut procs = klass.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
+pub fn mrb_define_method(vm: &mut VM, klass: impl AsModule, name: &str, method: RProc) {
+    let module = klass.as_module();
+    module.undefined.borrow_mut().remove(name);
+    module.visibility.borrow_mut().remove(name);
+    module.procs.borrow_mut().insert(name.to_owned(), method);
     vm.bump_method_version();
 }
 
 pub fn mrb_define_class_cmethod(vm: &mut VM, klass: Rc<RClass>, name: &str, cmethod: RFn) {
-    let index = vm.register_fn(cmethod);
-    let method = RProc {
-        is_lambda: false,
-        return_target: None,
-        is_rb_func: false,
-        is_fnblock: false,
-        sym_id: Some(RSym::new(name.to_string())),
-        next: None,
-        irep: None,
-        func: Some(index),
-        environ: None,
-        block_self: None,
-        fast_op: None,
-        inline_attr: None,
-    };
-    let klass_singleton = RObject::class_singleton(klass, vm);
-    let mut procs = klass_singleton.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    let singleton = RObject::class_singleton(klass, vm);
+    mrb_define_cmethod(vm, singleton, name, cmethod);
 }
 
 /// Defines a singleton C method (native Rust function) on a specific Ruby object.
@@ -485,25 +523,8 @@ pub fn mrb_define_class_cmethod(vm: &mut VM, klass: Rc<RClass>, name: &str, cmet
 /// * `name` - The name of the method
 /// * `cmethod` - The native Rust function to bind as a singleton method
 pub fn mrb_define_singleton_cmethod(vm: &mut VM, dest: Rc<RObject>, name: &str, cmethod: RFn) {
-    let index = vm.register_fn(cmethod);
-    let method = RProc {
-        is_lambda: false,
-        return_target: None,
-        is_rb_func: false,
-        is_fnblock: false,
-        sym_id: Some(RSym::new(name.to_string())),
-        next: None,
-        irep: None,
-        func: Some(index),
-        environ: None,
-        block_self: None,
-        fast_op: None,
-        inline_attr: None,
-    };
-    let klass = dest.initialize_or_get_singleton_class(vm);
-    let mut procs = klass.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    let method = native_method(vm, name, cmethod);
+    mrb_define_singleton_method(vm, dest, name, method);
 }
 
 /// Defines a singleton Ruby method (RProc) on a specific Ruby object.
@@ -517,10 +538,8 @@ pub fn mrb_define_singleton_cmethod(vm: &mut VM, dest: Rc<RObject>, name: &str, 
 /// * `name` - The name of the method
 /// * `method` - The Ruby proc to bind as a singleton method
 pub fn mrb_define_singleton_method(vm: &mut VM, dest: Rc<RObject>, name: &str, method: RProc) {
-    let klass = dest.initialize_or_get_singleton_class(vm);
-    let mut procs = klass.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    let singleton = dest.initialize_or_get_singleton_class(vm);
+    mrb_define_method(vm, singleton, name, method);
 }
 
 /// Defines a C method (native Rust function) on a Ruby module.
@@ -532,24 +551,7 @@ pub fn mrb_define_singleton_method(vm: &mut VM, dest: Rc<RObject>, name: &str, m
 /// * `name` - The name of the method
 /// * `cmethod` - The native Rust function to bind as a method
 pub fn mrb_define_module_cmethod(vm: &mut VM, module: Rc<RModule>, name: &str, cmethod: RFn) {
-    let index = vm.register_fn(cmethod);
-    let method = RProc {
-        is_lambda: false,
-        return_target: None,
-        is_rb_func: false,
-        is_fnblock: false,
-        sym_id: Some(RSym::new(name.to_string())),
-        next: None,
-        irep: None,
-        func: Some(index),
-        environ: None,
-        block_self: None,
-        fast_op: None,
-        inline_attr: None,
-    };
-    let mut procs = module.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    mrb_define_cmethod(vm, module, name, cmethod);
 }
 
 /// Defines a Ruby method (RProc) on a Ruby module.
@@ -561,9 +563,7 @@ pub fn mrb_define_module_cmethod(vm: &mut VM, module: Rc<RModule>, name: &str, c
 /// * `name` - The name of the method
 /// * `method` - The Ruby proc to bind as a method
 pub fn mrb_define_module_method(vm: &mut VM, module: Rc<RModule>, name: &str, method: RProc) {
-    let mut procs = module.procs.borrow_mut();
-    procs.insert(name.to_string(), method);
-    vm.bump_method_version();
+    mrb_define_method(vm, module, name, method);
 }
 
 #[test]

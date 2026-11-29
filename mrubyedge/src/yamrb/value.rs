@@ -4,7 +4,6 @@ use std::rc::Weak;
 use std::{cell::RefCell, fmt::Debug, rc::Rc};
 
 use crate::Error;
-use crate::yamrb::helpers::mrb_call_inspect;
 
 use super::shared_memory::SharedMemory;
 use super::vm::{ENV, IREP, VM};
@@ -133,6 +132,9 @@ pub enum ValueHasher {
     Symbol(String),
     String(Vec<u8>),
     Class(String),
+    Nil,
+    Object(usize),
+    Ruby(i64, usize),
 }
 
 /// Normalized form used to compare Ruby values for equality in tests and Hashes.
@@ -177,6 +179,8 @@ type IvarSlot = Option<(Rc<str>, u64, Rc<RObject>)>;
 /// (the attr accessors compute each key's hash once).
 #[derive(Debug, Clone)]
 pub struct IvarMap {
+    frozen: bool,
+    class: Option<Rc<RClass>>,
     slots: Vec<IvarSlot>,
     len: usize,
 }
@@ -184,6 +188,8 @@ pub struct IvarMap {
 impl IvarMap {
     pub fn new() -> Self {
         Self {
+            frozen: false,
+            class: None,
             slots: Vec::new(),
             len: 0,
         }
@@ -250,6 +256,23 @@ impl IvarMap {
                 }
             }
         }
+    }
+
+    pub(crate) fn thaw(&mut self) {
+        self.frozen = false;
+    }
+    pub(crate) fn remove(&mut self, key: &str) -> Option<Rc<RObject>> {
+        let index = self
+            .slots
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|(k, _, _)| k.as_ref() == key))?;
+        let (_, _, value) = self.slots[index].take()?;
+        let old = std::mem::take(&mut self.slots);
+        self.len = 0;
+        for (key, hash, v) in old.into_iter().flatten() {
+            self.insert_hashed(key, hash, v);
+        }
+        Some(value)
     }
 
     fn grow(&mut self) {
@@ -425,14 +448,11 @@ impl RObject {
     }
 
     pub fn class(c: Rc<RClass>, vm: &mut VM) -> Rc<Self> {
-        match vm.class_object_table.get(&c.full_name()) {
-            Some(robj) => robj.clone(),
-            None => {
-                let robj = Self::newclass(c.clone());
-                vm.class_object_table.insert(c.full_name(), robj.clone());
-                robj
-            }
-        }
+        let key = Rc::as_ptr(&c.module) as usize;
+        vm.class_object_table
+            .entry(key)
+            .or_insert_with(|| Self::newclass(c))
+            .clone()
     }
 
     fn newclass(c: Rc<RClass>) -> Rc<Self> {
@@ -470,7 +490,11 @@ impl RObject {
                     panic!("[BUG] Class weak reference is dead");
                 }
             }
-            None => Rc::new(RObject::module(c.clone())),
+            None => vm
+                .class_object_table
+                .entry(Rc::as_ptr(&c) as usize)
+                .or_insert_with(|| RObject::module(c.clone()).to_refcount_assigned())
+                .clone(),
         }
     }
 
@@ -500,8 +524,8 @@ impl RObject {
     pub fn exception(e: Rc<RException>) -> Self {
         RObject {
             tt: RType::Exception,
-            value: RValue::Exception(e),
-            object_id: (UNSET_OBJECT_ID).into(),
+            value: RValue::Exception(e.clone()),
+            object_id: (Rc::as_ptr(&e) as u64).into(),
             singleton_class: RefCell::new(None),
             ivar: RefCell::new(IvarMap::new()),
         }
@@ -574,8 +598,61 @@ impl RObject {
         matches!(self.tt, RType::Nil | RType::Bool | RType::Integer)
     }
 
+    pub(crate) fn dup_object(&self) -> Rc<Self> {
+        let copy = self.clone();
+        copy.object_id.set(UNSET_OBJECT_ID);
+        copy.singleton_class.replace(None);
+        copy.to_refcount_assigned()
+    }
+
+    pub(crate) fn same_identity(&self, other: &Self) -> bool {
+        if std::ptr::eq(self, other) {
+            return true;
+        }
+        match (&self.value, &other.value) {
+            (RValue::Class(a), RValue::Class(b)) => Rc::ptr_eq(a, b),
+            (RValue::Module(a), RValue::Module(b)) => Rc::ptr_eq(a, b),
+            (RValue::Exception(a), RValue::Exception(b)) => Rc::ptr_eq(a, b),
+            (RValue::Float(a), RValue::Float(b)) => !a.is_nan() && a.to_bits() == b.to_bits(),
+            (RValue::Integer(a), RValue::Integer(b)) => a == b,
+            (RValue::Symbol(a), RValue::Symbol(b)) => a == b,
+            (RValue::Nil, RValue::Nil) => true,
+            (RValue::Bool(a), RValue::Bool(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    pub fn freeze(&self) {
+        self.ivar.borrow_mut().frozen = true;
+    }
+
+    pub fn is_frozen(&self) -> bool {
+        self.is_immediate()
+            || matches!(self.tt, RType::Float | RType::Symbol)
+            || self.ivar.borrow().frozen
+    }
+
+    pub fn check_frozen(&self) -> Result<(), Error> {
+        if self.is_frozen() {
+            Err(Error::TaggedError(
+                "FrozenError".into(),
+                "can't modify frozen object".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn namespace(&self) -> Result<Rc<RModule>, Error> {
+        match &self.value {
+            RValue::Class(c) => Ok(c.module.clone()),
+            RValue::Module(m) => Ok(m.clone()),
+            _ => Err(Error::TypeMismatch),
+        }
+    }
+
     pub fn is_main(&self) -> bool {
-        self.object_id.get() == 0
+        matches!(self.tt, RType::Instance) && self.object_id.get() == 0
     }
 
     /// Stores an ivar. `key` may be an already-shared `Rc<str>` (zero copy,
@@ -611,12 +688,15 @@ impl RObject {
     // TODO: implment Object#hash
     pub fn as_hash_key(&self) -> Result<ValueHasher, Error> {
         match &self.value {
+            RValue::Nil => Ok(ValueHasher::Nil),
+            RValue::Float(f) if f.is_nan() => Ok(ValueHasher::Object(self as *const Self as usize)),
+            RValue::Float(f) if *f == 0.0 => Ok(ValueHasher::Float(vec![0; 8])),
             RValue::Bool(b) => Ok(ValueHasher::Bool(*b)),
             RValue::Integer(i) => Ok(ValueHasher::Integer(*i)),
             RValue::Float(f) => Ok(ValueHasher::Float(f.to_be_bytes().to_vec())),
             RValue::Symbol(s) => Ok(ValueHasher::Symbol(s.name.clone())),
             RValue::String(s, _) => Ok(ValueHasher::String(s.borrow().clone())),
-            RValue::Class(c) => Ok(ValueHasher::Class(c.sym_id.name.clone())),
+            RValue::Class(c) => Ok(ValueHasher::Object(Rc::as_ptr(c) as usize)),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -651,7 +731,15 @@ impl RObject {
         }
     }
 
+    pub fn with_class(mut self, class: Rc<RClass>) -> Self {
+        self.ivar.get_mut().class = Some(class);
+        self
+    }
+
     pub fn get_class(&self, vm: &VM) -> Rc<RClass> {
+        if let Some(class) = &self.ivar.borrow().class {
+            return class.clone();
+        }
         match &self.value {
             RValue::Class(_) => vm.get_class_by_name("Class"),
             RValue::Module(_) => vm.get_class_by_name("Module"),
@@ -704,6 +792,9 @@ impl RObject {
     }
 
     pub(crate) fn initialize_or_get_singleton_class(self: &Rc<Self>, vm: &mut VM) -> Rc<RClass> {
+        if matches!(self.tt, RType::Class | RType::Module) {
+            return self.initialize_or_get_singleton_class_for_class(vm);
+        }
         // immediates are shared flyweights; caching a singleton class on one
         // would leak to every instance of that value. Build a throwaway class
         // instead.
@@ -719,23 +810,18 @@ impl RObject {
     }
 
     fn build_singleton_class(self: &Rc<Self>, vm: &mut VM) -> Rc<RClass> {
-        let class_name = {
-            let inspect = mrb_call_inspect(vm, self.clone());
-            match inspect {
-                Ok(inspect) => inspect
-                    .as_ref()
-                    .try_into()
-                    .unwrap_or_else(|_| "<Singleton Class - unknown inspect type>".to_string()),
-                Err(e) => format!("<Singleton Class - inspect error: {:?}>", e),
-            }
-        };
-
+        let class_name = format!(
+            "#<Class:#<{}:{:p}>>",
+            self.get_class(vm).full_name(),
+            Rc::as_ptr(self)
+        );
         let parent_module = self.get_class(vm).parent.borrow().clone();
         let sclass = Rc::new(RClass::new_singleton(
             &class_name,
             Some(self.get_class(vm).clone()),
             parent_module.clone(),
         ));
+        sclass.attached.replace(Some(Rc::downgrade(self)));
         sclass.update_module_weakref();
         sclass
     }
@@ -751,13 +837,10 @@ impl RObject {
         let class = match &self.value {
             RValue::Class(c) => c.clone(),
             RValue::Module(m) => {
-                // Metaclass chain: singleton(Module), mirroring how class
-                // singletons chain to their superclass metaclass.
-                let module_class = vm.get_class_by_name("Module");
-                let parent_obj = RObject::class(module_class.clone(), vm);
-                let super_class = parent_obj.initialize_or_get_singleton_class_for_class(vm);
+                let super_class = vm.get_class_by_name("Module");
                 let class_name = format!("#<Module:{}>", m.sym_id.name);
                 let sclass = Rc::new(RClass::new_singleton(&class_name, Some(super_class), None));
+                sclass.attached.replace(Some(Rc::downgrade(self)));
                 sclass.update_module_weakref();
                 self.set_singleton_class(Some(sclass.clone()));
                 return sclass;
@@ -779,6 +862,7 @@ impl RObject {
             Some(super_class),
             parent_module.clone(),
         ));
+        sclass.attached.replace(Some(Rc::downgrade(self)));
         sclass.update_module_weakref();
 
         self.set_singleton_class(Some(sclass.clone()));
@@ -793,6 +877,9 @@ impl RObject {
         if let Some(sclass) = self.get_singleton_class() {
             return sclass;
         }
+        if matches!(&self.value, RValue::Class(_)) {
+            return self.initialize_or_get_singleton_class_for_class(vm);
+        }
         self.get_class(vm)
     }
 
@@ -805,6 +892,7 @@ impl RObject {
     }
 
     pub(crate) fn string_borrow_mut(&self) -> Result<std::cell::RefMut<'_, Vec<u8>>, Error> {
+        self.check_frozen()?;
         match &self.value {
             RValue::String(s, _) => Ok(s.borrow_mut()),
             _ => Err(Error::TypeMismatch),
@@ -814,6 +902,7 @@ impl RObject {
     pub(crate) fn array_borrow_mut(
         &self,
     ) -> Result<std::cell::RefMut<'_, Vec<Rc<RObject>>>, Error> {
+        self.check_frozen()?;
         match &self.value {
             RValue::Array(arr) => Ok(arr.borrow_mut()),
             _ => Err(Error::TypeMismatch),
@@ -821,6 +910,7 @@ impl RObject {
     }
 
     pub(crate) fn hash_borrow_mut(&self) -> Result<std::cell::RefMut<'_, OrderedHash>, Error> {
+        self.check_frozen()?;
         match &self.value {
             RValue::Hash(h) => Ok(h.borrow_mut()),
             _ => Err(Error::TypeMismatch),
@@ -1174,6 +1264,10 @@ impl PartialEq for RObject {
 /// Ruby module with methods, constants, and mixin relationships.
 #[derive(Debug, Clone)]
 pub struct RModule {
+    pub(crate) assigned_name: RefCell<Option<String>>,
+    pub(crate) prepended: RefCell<Vec<Rc<RModule>>>,
+    pub(crate) undefined: RefCell<RHashSet<String>>,
+    pub(crate) visibility: RefCell<RHashMap<String, Visibility>>,
     pub sym_id: RSym,
     pub procs: RefCell<RHashMap<String, RProc>>,
     pub consts: RefCell<RHashMap<String, Rc<RObject>>>,
@@ -1190,6 +1284,10 @@ impl RModule {
     pub fn new(name: &str) -> Self {
         let name = name.to_string();
         RModule {
+            assigned_name: RefCell::new(None),
+            prepended: RefCell::new(Vec::new()),
+            undefined: RefCell::new(RHashSet::default()),
+            visibility: RefCell::new(RHashMap::default()),
             sym_id: RSym::new(name),
             procs: RefCell::new(RHashMap::default()),
             consts: RefCell::new(RHashMap::default()),
@@ -1231,14 +1329,106 @@ impl RModule {
 
     pub fn full_name(self: &Rc<Self>) -> String {
         let mut names = Vec::new();
-        let mut current: Option<Rc<RModule>> = Some(self.clone());
-        while let Some(module) = current {
-            names.push(module.sym_id.name.clone());
-            current = module.parent.borrow().clone();
+        let mut current = Some(self.clone());
+        while let Some(m) = current {
+            let name = m
+                .assigned_name
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| m.sym_id.name.clone());
+            if name.is_empty() {
+                let kind = if m.underlying.borrow().is_some() {
+                    "Class"
+                } else {
+                    "Module"
+                };
+                names.push(format!("#<{kind}:{:p}>", Rc::as_ptr(&m)));
+            } else {
+                names.push(name)
+            }
+            current = m.parent.borrow().clone();
         }
         names.reverse();
         names.join("::")
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Visibility {
+    #[default]
+    Public,
+    Protected,
+    Private,
+    ModuleFunction,
+}
+
+impl RModule {
+    /// Mark a native method registered as an unavailable feature. Its body
+    /// still raises NotImplementedError, independently of its visibility.
+    pub fn mark_unimplemented(&self, name: &str) {
+        if let Some(method) = self.procs.borrow_mut().get_mut(name) {
+            method.unimplemented = true;
+        }
+    }
+
+    pub(crate) fn copy_methods_from(&self, m: &Self) {
+        self.procs.replace(m.procs.borrow().clone());
+        self.visibility.replace(m.visibility.borrow().clone());
+        self.undefined.replace(m.undefined.borrow().clone());
+        self.mixed_in_modules
+            .replace(m.mixed_in_modules.borrow().clone());
+        self.prepended.replace(m.prepended.borrow().clone());
+        self.consts.replace(m.consts.borrow().clone());
+    }
+
+    pub fn method_visibility(&self, name: &str) -> Visibility {
+        self.visibility
+            .borrow()
+            .get(name)
+            .copied()
+            .unwrap_or(match name {
+                "initialize" | "initialize_copy" | "method_missing" | "respond_to_missing?" => {
+                    Visibility::Private
+                }
+                _ => Visibility::Public,
+            })
+    }
+
+    pub(crate) fn chain(self: &Rc<Self>) -> Vec<Rc<RModule>> {
+        match self.underlying.borrow().as_ref().and_then(Weak::upgrade) {
+            Some(c) => build_lookup_chain(&c),
+            None => build_module_lookup_chain(self),
+        }
+    }
+
+    pub(crate) fn lookup(
+        self: &Rc<Self>,
+        name: &str,
+        inherit: bool,
+    ) -> Option<(Rc<RModule>, RProc)> {
+        let chain = if inherit {
+            self.chain()
+        } else {
+            vec![self.clone()]
+        };
+        lookup_in(chain, name)
+    }
+}
+
+fn lookup_in(
+    chain: impl IntoIterator<Item = Rc<RModule>>,
+    name: &str,
+) -> Option<(Rc<RModule>, RProc)> {
+    for m in chain {
+        if m.undefined.borrow().contains(name) {
+            return None;
+        }
+        let method = m.procs.borrow().get(name).cloned();
+        if let Some(p) = method {
+            return Some((m, p));
+        }
+    }
+    None
 }
 
 pub trait AsModule {
@@ -1267,6 +1457,9 @@ fn collect_module_chain(
         return;
     }
 
+    for m in module.prepended.borrow().iter() {
+        collect_module_chain(m, chain, visited);
+    }
     chain.push(module.clone());
     let mixed_in = module.mixed_in_modules.borrow();
     for mixin in mixed_in.iter() {
@@ -1284,6 +1477,8 @@ impl From<Rc<RModule>> for RObject {
 /// Attributes and methods required for Class implementation are stored in the associated RModule.
 #[derive(Debug, Clone)]
 pub struct RClass {
+    pub(crate) attached: RefCell<Option<Weak<RObject>>>,
+    pub(crate) instance_type: Cell<Option<RType>>,
     pub module: Rc<RModule>,
     pub super_class: Option<Rc<RClass>>,
     pub singleton_class_ref: RefCell<Option<Rc<RClass>>>,
@@ -1303,6 +1498,8 @@ impl RClass {
             module.parent.replace(Some(parent));
         }
         RClass {
+            attached: RefCell::new(None),
+            instance_type: Cell::new(None),
             module,
             super_class,
             singleton_class_ref,
@@ -1322,6 +1519,8 @@ impl RClass {
             module.parent.replace(Some(parent));
         }
         RClass {
+            attached: RefCell::new(None),
+            instance_type: Cell::new(None),
             module,
             super_class,
             singleton_class_ref,
@@ -1386,7 +1585,7 @@ fn collect_class_chain(
     }
 
     if let Some(super_class) = &class.super_class {
-        collect_class_chain(super_class, chain, visited);
+        collect_class_chain(super_class, chain, &mut RHashSet::default());
     }
 }
 
@@ -1405,12 +1604,7 @@ pub(crate) fn build_module_lookup_chain(module: &Rc<RModule>) -> Vec<Rc<RModule>
 }
 
 pub(crate) fn resolve_method(self_class: &Rc<RClass>, name: &str) -> Option<(Rc<RModule>, RProc)> {
-    for module in build_lookup_chain(self_class) {
-        if let Some(proc) = module.procs.borrow().get(name) {
-            return Some((module.clone(), proc.clone()));
-        }
-    }
-    None
+    lookup_in(build_lookup_chain(self_class), name)
 }
 
 pub(crate) fn resolve_next_method(
@@ -1418,19 +1612,10 @@ pub(crate) fn resolve_next_method(
     name: &str,
     current_owner: &Rc<RModule>,
 ) -> Option<(Rc<RModule>, RProc)> {
-    let mut passed = false;
-    for module in build_lookup_chain(self_class) {
-        if !passed {
-            if Rc::ptr_eq(&module, current_owner) {
-                passed = true;
-            }
-            continue;
-        }
-        if let Some(proc) = module.procs.borrow().get(name) {
-            return Some((module.clone(), proc.clone()));
-        }
-    }
-    None
+    let chain = build_lookup_chain(self_class);
+    let mut chain = chain.into_iter();
+    chain.find(|m| Rc::ptr_eq(m, current_owner))?;
+    lookup_in(chain, name)
 }
 
 // Provide convenient accessors to module fields
@@ -1488,12 +1673,23 @@ pub enum FastOp {
 /// Ruby procedure (so-called `Proc`) representation (Ruby-defined or native function pointer).
 #[derive(Debug, Clone)]
 pub struct RProc {
+    /// The send first given this block, used by non-local break.
+    pub break_scope: Option<Rc<std::cell::OnceCell<Weak<super::vm::Breadcrumb>>>>,
+    pub lexical_target: Option<super::vm::TargetContext>,
+    /// Classes and modules opened syntactically around this body, outermost first.
+    pub lexical_nesting: Rc<[Rc<RModule>]>,
+    /// Blocks share visibility changes with the body where they were created.
+    pub visibility_scope: Option<Rc<Cell<Visibility>>>,
+    pub definition_target: Option<super::vm::TargetContext>,
     /// Lambda returns (and breaks) terminate its own invocation.
     pub is_lambda: bool,
     /// Defining invocation for a block return; None for methods/lambdas.
     pub return_target: Option<usize>,
+    pub unimplemented: bool,
     pub is_rb_func: bool,
     pub is_fnblock: bool,
+    /// Owned host callback, shared when the Proc itself is copied.
+    pub native_callback: Option<NativeCallback>,
     pub sym_id: Option<RSym>,
     pub next: Option<Rc<RProc>>,
     pub irep: Option<Rc<IREP>>,
@@ -1506,6 +1702,16 @@ pub struct RProc {
 
 /// Native Rust callable used to implement Ruby methods in the VM.
 pub type RFn = Box<dyn Fn(&mut VM, &[Rc<RObject>]) -> Result<Rc<RObject>, Error>>;
+
+#[derive(Clone)]
+pub struct NativeCallback(pub(crate) Rc<RFn>);
+
+impl std::fmt::Debug for NativeCallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "NativeCallback({:p})", Rc::as_ptr(&self.0))
+    }
+}
+
 /// Interned symbol name used across the VM to identify methods and constants.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RSym {
@@ -1551,7 +1757,9 @@ impl RPool {
 pub struct RException {
     pub class: Rc<RClass>,
     pub error_type: RefCell<Error>,
-    pub message: String,
+    pub message: RefCell<String>,
+    pub(crate) has_message: Cell<bool>,
+    pub(crate) raised_trace: RefCell<Option<Vec<String>>>,
     pub backtrace: Vec<String>,
 }
 
@@ -1564,7 +1772,7 @@ impl RClass {
             Error::RuntimeError(_) => vm.get_class_by_name("RuntimeError"),
             Error::ArgumentError(_) => vm.get_class_by_name("ArgumentError"),
             Error::RangeError(_) => vm.get_class_by_name("RangeError"),
-            Error::TypeMismatch => vm.get_class_by_name("LoadError"),
+            Error::TypeMismatch => vm.get_class_by_name("TypeError"),
             Error::NoMethodError(_) => vm.get_class_by_name("NoMethodError"),
             Error::NameError(_) => vm.get_class_by_name("NameError"),
             Error::ZeroDivisionError => vm.get_class_by_name("ZeroDivisionError"),
@@ -1592,7 +1800,23 @@ impl RException {
         RException {
             class: RClass::from_error(vm, e),
             error_type: RefCell::new(e.clone()),
-            message: e.message(),
+            has_message: Cell::new(true),
+            raised_trace: RefCell::new(None),
+            message: RefCell::new(match e {
+                Error::ArgumentError(s) => s.clone(),
+                Error::NameError(s)
+                    if s.starts_with("wrong constant name ")
+                        || s.starts_with("uninitialized constant ")
+                        || s.starts_with("constant ") =>
+                {
+                    s.clone()
+                }
+                Error::NoMethodError(s) => s.clone(),
+                Error::TaggedError(tag, s) if vm.builtin_class_table.contains_key(tag.as_str()) => {
+                    s.clone()
+                }
+                _ => e.message(),
+            }),
             backtrace: if e.is_control_flow() {
                 Vec::new()
             } else {

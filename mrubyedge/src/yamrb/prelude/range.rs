@@ -16,6 +16,12 @@ pub(crate) fn initialize_range(vm: &mut VM) {
     mrb_define_cmethod(
         vm,
         range_class.clone(),
+        "===",
+        Box::new(mrb_range_is_include),
+    );
+    mrb_define_cmethod(
+        vm,
+        range_class.clone(),
         "include?",
         Box::new(mrb_range_is_include),
     );

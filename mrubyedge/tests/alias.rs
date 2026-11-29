@@ -74,6 +74,5 @@ fn undef_test() {
         .as_ref()
         .try_into()
         .unwrap();
-    assert!(result.contains("Method not found"));
-    assert!(result.contains("undefined method `sample`"));
+    assert_eq!(result, "undefined method 'sample' for Hello");
 }

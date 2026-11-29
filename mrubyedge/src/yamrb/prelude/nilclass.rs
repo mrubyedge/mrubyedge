@@ -8,6 +8,17 @@ use crate::yamrb::{value::RObject, vm::VM};
 pub(crate) fn initialize_nilclass(vm: &mut VM) {
     let nilclass = vm.define_standard_class("NilClass");
 
+    for name in ["&", "|", "^"] {
+        mrb_define_cmethod(
+            vm,
+            nilclass.clone(),
+            name,
+            Box::new(move |_, args| {
+                super::module::arity(args.len(), 1, 1)?;
+                Ok(RObject::boolean_rc(name != "&" && args[0].is_truthy()))
+            }),
+        );
+    }
     mrb_define_cmethod(vm, nilclass.clone(), "to_s", Box::new(mrb_nilclass_to_s));
     mrb_define_cmethod(
         vm,
