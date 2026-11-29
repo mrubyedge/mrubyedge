@@ -60,6 +60,7 @@ type MethodNameCache = HashMap<(u64, usize, u64), (Rc<RModule>, RProc)>;
 
 #[derive(Debug)]
 pub struct KArgs {
+    pub dictionary: Option<Rc<RObject>>,
     pub args: RefCell<RHashMap<RSym, Rc<RObject>>>,
     pub kwrest_reg: Cell<usize>,
     pub upper: Option<Rc<KArgs>>,
@@ -283,6 +284,17 @@ impl RFnStack {
 }
 
 impl VM {
+    pub(crate) fn forward_keywords(&self) {
+        self.kargs.replace(self.keyword_hash());
+    }
+
+    pub(crate) fn keyword_hash(&self) -> Option<Rc<RObject>> {
+        self.current_kargs
+            .borrow()
+            .as_ref()
+            .and_then(|kw| kw.dictionary.clone())
+    }
+
     pub(crate) fn lexical_method(&self) -> Option<Rc<CALLINFO>> {
         let current = self
             .current_callinfo

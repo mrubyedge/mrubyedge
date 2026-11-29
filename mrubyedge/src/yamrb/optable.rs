@@ -1632,6 +1632,7 @@ fn unshift_method_name(vm: &mut VM, method_id: &RSym, a: usize, total_args: usiz
 
 pub(crate) fn kwarg_op_enter(vm: &mut VM, rest_pos: usize) {
     let kwrest_reg = Cell::new(rest_pos);
+    let dictionary = vm.kargs.borrow().clone();
     let current_arg = if let Some(args) = vm.kargs.borrow_mut().take() {
         let RValue::Hash(entries) = &args.value else {
             unreachable!("keyword dictionary")
@@ -1643,12 +1644,14 @@ pub(crate) fn kwarg_op_enter(vm: &mut VM, rest_pos: usize) {
             .collect();
         let upper = vm.current_kargs.borrow_mut().take();
         KArgs {
+            dictionary,
             args: RefCell::new(args),
             kwrest_reg,
             upper,
         }
     } else {
         KArgs {
+            dictionary,
             args: RefCell::new(RHashMap::default()),
             kwrest_reg,
             upper: None,
@@ -2006,46 +2009,27 @@ pub(crate) fn op_enter(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 
 pub(crate) fn op_key_p(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
-    let key = vm.current_irep.syms[b as usize].clone();
-    let key_robj = RObject::symbol(key.clone()).to_refcount_assigned();
-
-    let (val, kwrest_pos) = {
-        let kargs = vm.current_kargs.borrow();
-        let kargs = kargs
-            .as_ref()
-            .ok_or_else(|| Error::internal("no kargs found"))?;
-
-        let kwrest_pos = kargs.kwrest_reg.get();
-
-        (
-            RObject::boolean_rc(kargs.args.borrow().contains_key(&key)),
-            kwrest_pos,
-        )
-    };
-
-    if kwrest_pos != 0 {
-        let kwrest = vm.get_current_regs_cloned(kwrest_pos)?;
-        mrb_hash_delete(kwrest, key_robj)?;
-    }
-
-    vm.current_regs()[a as usize].replace(val);
+    let key = ValueHasher::Symbol(vm.current_irep.syms[b as usize].name.clone());
+    let found = vm.keyword_hash().is_some_and(
+        |hash| matches!(&hash.value, RValue::Hash(entries) if entries.borrow().contains_key(&key)),
+    );
+    vm.current_regs()[a as usize] = Some(RObject::boolean_rc(found));
     Ok(())
 }
 
 pub(crate) fn op_keyend(vm: &mut VM, _operand: &Fetched) -> Result<(), Error> {
-    match vm.current_kargs.borrow().as_deref() {
-        Some(kargs) => {
-            let is_empty = kargs.args.borrow().is_empty();
-            if is_empty {
-                Ok(())
-            } else {
-                Err(Error::ArgumentError(
-                    "unexpected keyword arguments".to_string(),
-                ))
-            }
+    if let Some(hash) = vm.keyword_hash()
+        && let RValue::Hash(entries) = &hash.value
+    {
+        let unknown = entries.borrow().values().next().map(|(key, _)| key.clone());
+        if let Some(key) = unknown {
+            let name: String = mrb_funcall(vm, Some(key), "to_s", &[])?
+                .as_ref()
+                .try_into()?;
+            return Err(Error::ArgumentError(format!("unknown keyword: {name}")));
         }
-        None => Err(Error::internal("no kargs found")),
     }
+    Ok(())
 }
 
 pub(crate) fn op_karg(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
