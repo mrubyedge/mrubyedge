@@ -2,11 +2,7 @@ use std::rc::Rc;
 
 use crate::{
     Error,
-    yamrb::{
-        helpers::{mrb_define_cmethod, mrb_funcall},
-        value::*,
-        vm::{TargetContext, VM},
-    },
+    yamrb::{helpers::{mrb_define_cmethod, mrb_funcall}, value::*, vm::{VM, TargetContext}},
 };
 
 type Value = Rc<RObject>;
@@ -30,36 +26,27 @@ pub(crate) fn arity(given: usize, min: usize, max: usize) -> Result<(), Error> {
 
 pub(crate) fn initialize_module(vm: &mut VM) {
     let module_class = vm.define_standard_class("Module");
+    mrb_define_cmethod(vm, module_class.clone(), "alias_method", Box::new(alias_method));
     mrb_define_cmethod(vm, module_class.clone(), "include?", Box::new(includes));
     mrb_define_cmethod(vm, module_class.clone(), "prepend", Box::new(prepend));
-    mrb_define_cmethod(
-        vm,
-        module_class.clone(),
-        "remove_const",
-        Box::new(remove_const),
-    );
+    mrb_define_cmethod(vm, module_class.clone(), "remove_const", Box::new(remove_const));
     mrb_define_cmethod(vm, module_class.clone(), "const_set", Box::new(const_set));
-    mrb_define_cmethod(
-        vm,
-        module_class.clone(),
-        "const_missing",
-        Box::new(const_missing),
-    );
+    mrb_define_cmethod(vm, module_class.clone(), "const_missing", Box::new(const_missing));
     mrb_define_cmethod(vm, module_class.clone(), "const_get", Box::new(const_get));
+    mrb_define_cmethod(vm, module_class.clone(), "const_defined?", Box::new(const_defined));
+    mrb_define_cmethod(vm, module_class.clone(), "method_defined?", Box::new(method_defined));
     mrb_define_cmethod(
         vm,
         module_class.clone(),
-        "const_defined?",
-        Box::new(const_defined),
+        "include",
+        Box::new(include),
     );
     mrb_define_cmethod(
         vm,
-        module_class.clone(),
-        "method_defined?",
-        Box::new(method_defined),
+        module_class,
+        "ancestors",
+        Box::new(ancestors),
     );
-    mrb_define_cmethod(vm, module_class.clone(), "include", Box::new(include));
-    mrb_define_cmethod(vm, module_class, "ancestors", Box::new(ancestors));
 }
 
 fn mrb_module_include(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -400,4 +387,33 @@ pub(crate) fn body_visibility(vm: &VM, target: &Rc<RModule>) -> Visibility {
     } else {
         Visibility::Public
     }
+}
+
+pub(crate) fn copy_alias(vm: &mut VM, m: &Rc<RModule>, new: &str, old: &str) -> Result<(), Error> {
+    let (owner, method) = m
+        .lookup(old, true)
+        .or_else(|| {
+            if m.underlying.borrow().is_none() {
+                vm.object_class.module.lookup(old, true)
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| Error::NameError(old.into()))?;
+    let visibility = owner.method_visibility(old);
+    install_method(vm, m, new, method, visibility)?;
+    Ok(())
+}
+
+fn alias_method(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 2, 2)?;
+    let recv = vm.getself()?;
+    recv.check_frozen()?;
+    copy_alias(
+        vm,
+        &recv.namespace()?,
+        &args[0].intern()?.name,
+        &args[1].intern()?.name,
+    )?;
+    Ok(recv)
 }

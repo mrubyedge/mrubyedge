@@ -3005,32 +3005,8 @@ pub(crate) fn op_alias(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let new_name = vm.current_irep.syms[a as usize].clone();
     let old_name = vm.current_irep.syms[b as usize].clone();
 
-    let owner = vm.target_class.clone();
-    let (owner_module, method) = match &owner {
-        TargetContext::Class(klass) => {
-            let (owner_module, method) = resolve_method(klass, &old_name.name)
-                .ok_or_else(|| Error::NoMethodError(old_name.name.clone()))?;
-            (owner_module, method)
-        }
-        TargetContext::Module(module) => {
-            let method = module
-                .procs
-                .borrow()
-                .get(&old_name.name)
-                .cloned()
-                .ok_or_else(|| Error::NoMethodError(old_name.name.clone()))?;
-            (module.clone(), method)
-        }
-    };
-
-    let mut new_method = method.clone();
-    new_method.sym_id = Some(new_name.clone());
-
-    let mut procs = owner_module.procs.borrow_mut();
-    procs.insert(new_name.name.clone(), new_method);
-    vm.bump_method_version();
-
-    Ok(())
+    let owner = super::prelude::module::current_module(vm);
+    super::prelude::module::copy_alias(vm, &owner, &new_name.name, &old_name.name)
 }
 
 pub(crate) fn op_undef(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
