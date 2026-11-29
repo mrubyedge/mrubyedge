@@ -1,13 +1,12 @@
-use crate::yamrb::helpers::invoke_block;
-use crate::yamrb::optable::EnterArgInfo;
 use std::rc::Rc;
 
 use crate::{
     Error,
     yamrb::{
-        helpers::{mrb_call_block, mrb_define_class_cmethod, mrb_define_cmethod},
+        helpers::{invoke_block, mrb_define_class_cmethod, mrb_define_cmethod},
+        optable::EnterArgInfo,
         value::*,
-        vm::{Breadcrumb, VM},
+        vm::VM,
     },
 };
 
