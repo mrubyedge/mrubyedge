@@ -26,6 +26,8 @@ pub(crate) fn arity(given: usize, min: usize, max: usize) -> Result<(), Error> {
 
 pub(crate) fn initialize_module(vm: &mut VM) {
     let module_class = vm.define_standard_class("Module");
+    mrb_define_cmethod(vm, module_class.clone(), "remove_const", Box::new(remove_const));
+    mrb_define_cmethod(vm, module_class.clone(), "const_set", Box::new(const_set));
     mrb_define_cmethod(vm, module_class.clone(), "const_missing", Box::new(const_missing));
     mrb_define_cmethod(vm, module_class.clone(), "const_get", Box::new(const_get));
     mrb_define_cmethod(vm, module_class.clone(), "const_defined?", Box::new(const_defined));
@@ -201,4 +203,50 @@ fn const_missing(_vm: &mut VM, args: &[Value]) -> ResultValue {
         "uninitialized constant {}",
         args[0].intern()?.name
     )))
+}
+
+pub(crate) fn set_const(vm: &mut VM, module: &Rc<RModule>, name: String, value: Value) {
+    if let Ok(inner) = value.namespace()
+        && inner.sym_id.name.is_empty()
+        && inner.assigned_name.borrow().is_none()
+        && !Rc::ptr_eq(&inner, module)
+    {
+        inner.assigned_name.replace(Some(name.clone()));
+        if !Rc::ptr_eq(module, &vm.object_class.module) {
+            inner.parent.replace(Some(module.clone()));
+        }
+    }
+    if Rc::ptr_eq(module, &vm.object_class.module) {
+        vm.consts.insert(name.clone(), value.clone());
+    }
+    module.consts.borrow_mut().insert(name, value);
+    vm.bump_const_version();
+}
+
+fn const_set(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 2, 2)?;
+    let recv = vm.getself()?;
+    recv.check_frozen()?;
+    let name = args[0].intern()?.name;
+    valid_const(&name)?;
+    set_const(vm, &recv.namespace()?, name, args[1].clone());
+    Ok(args[1].clone())
+}
+
+fn remove_const(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 1, 1)?;
+    let recv = vm.getself()?;
+    recv.check_frozen()?;
+    let name = args[0].intern()?.name;
+    valid_const(&name)?;
+    let module = recv.namespace()?;
+    if Rc::ptr_eq(&module, &vm.object_class.module) {
+        vm.consts.remove(&name);
+    }
+    vm.bump_const_version();
+    module
+        .consts
+        .borrow_mut()
+        .remove(&name)
+        .ok_or_else(|| Error::NameError(format!("constant {name} not defined")))
 }

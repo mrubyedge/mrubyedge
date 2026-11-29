@@ -140,7 +140,7 @@ pub struct VM {
     // common class
     pub object_class: Rc<RClass>,
     pub builtin_class_table: RHashMap<&'static str, Rc<RClass>>,
-    pub class_object_table: RHashMap<String, Rc<RObject>>,
+    pub class_object_table: RHashMap<usize, Rc<RObject>>,
 
     pub globals: RHashMap<String, Rc<RObject>>,
     pub consts: RHashMap<String, Rc<RObject>>,

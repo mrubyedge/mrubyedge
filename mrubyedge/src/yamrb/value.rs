@@ -378,14 +378,11 @@ impl RObject {
     }
 
     pub fn class(c: Rc<RClass>, vm: &mut VM) -> Rc<Self> {
-        match vm.class_object_table.get(&c.full_name()) {
-            Some(robj) => robj.clone(),
-            None => {
-                let robj = Self::newclass(c.clone());
-                vm.class_object_table.insert(c.full_name(), robj.clone());
-                robj
-            }
-        }
+        let key = Rc::as_ptr(&c.module) as usize;
+        vm.class_object_table
+            .entry(key)
+            .or_insert_with(|| Self::newclass(c))
+            .clone()
     }
 
     fn newclass(c: Rc<RClass>) -> Rc<Self> {
@@ -423,7 +420,11 @@ impl RObject {
                     panic!("[BUG] Class weak reference is dead");
                 }
             }
-            None => Rc::new(RObject::module(c.clone())),
+            None => vm
+                .class_object_table
+                .entry(Rc::as_ptr(&c) as usize)
+                .or_insert_with(|| RObject::module(c.clone()).to_refcount_assigned())
+                .clone(),
         }
     }
 
@@ -1135,6 +1136,7 @@ impl PartialEq for RObject {
 /// Ruby module with methods, constants, and mixin relationships.
 #[derive(Debug, Clone)]
 pub struct RModule {
+    pub(crate) assigned_name: RefCell<Option<String>>,
     pub sym_id: RSym,
     pub procs: RefCell<RHashMap<String, RProc>>,
     pub consts: RefCell<RHashMap<String, Rc<RObject>>>,
@@ -1154,6 +1156,7 @@ impl RModule {
             sym_id: RSym::new(name),
             procs: RefCell::new(RHashMap::default()),
             consts: RefCell::new(RHashMap::default()),
+            assigned_name: Default::default(),
             mixed_in_modules: RefCell::new(Vec::new()),
             parent: RefCell::new(None),
             singleton_class: RefCell::new(None),
@@ -1199,10 +1202,24 @@ impl RModule {
 
     pub fn full_name(self: &Rc<Self>) -> String {
         let mut names = Vec::new();
-        let mut current: Option<Rc<RModule>> = Some(self.clone());
-        while let Some(module) = current {
-            names.push(module.sym_id.name.clone());
-            current = module.parent.borrow().clone();
+        let mut current = Some(self.clone());
+        while let Some(m) = current {
+            let name = m
+                .assigned_name
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| m.sym_id.name.clone());
+            if name.is_empty() {
+                let kind = if m.underlying.borrow().is_some() {
+                    "Class"
+                } else {
+                    "Module"
+                };
+                names.push(format!("#<{kind}:{:p}>", Rc::as_ptr(&m)));
+            } else {
+                names.push(name)
+            }
+            current = m.parent.borrow().clone();
         }
         names.reverse();
         names.join("::")
