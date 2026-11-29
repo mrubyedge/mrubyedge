@@ -736,7 +736,7 @@ pub(crate) fn op_setcv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
     let name = vm.current_irep.syms[b as usize].name.clone();
     let value = vm.get_current_regs_cloned(a as usize)?;
-    cvar_set(vm, &name, value);
+    cvar_set(vm, &name, value)?;
     Ok(())
 }
 
@@ -756,36 +756,31 @@ fn class_context(vm: &mut VM) -> Result<Rc<RClass>, Error> {
     }
 }
 
-fn cvar_lookup(vm: &mut VM, name: &str) -> Result<Rc<RObject>, Error> {
-    let mut current: Option<Rc<RClass>> = Some(class_context(vm)?);
-    while let Some(klass) = current.clone() {
-        let wrapper = RObject::class(klass.clone(), vm);
-        if let Some(val) = wrapper.ivar.borrow().get(name).cloned() {
-            return Ok(val);
+pub(crate) fn cvar_lookup(vm: &mut VM, name: &str) -> Result<Rc<RObject>, Error> {
+    for m in cvar_module(vm).chain().into_iter().rev() {
+        let recv = RObject::class_or_module(m, vm);
+        if let Some(v) = recv.ivar.borrow().get(name) {
+            return Ok(v.clone());
         }
-        current = klass.super_class.clone();
     }
     Err(Error::NameError(format!(
         "uninitialized class variable {name}"
     )))
 }
 
-fn cvar_set(vm: &mut VM, name: &str, value: Rc<RObject>) {
-    let cls = match class_context(vm) {
-        Ok(c) => c,
-        Err(_) => return,
-    };
-    let mut current = Some(cls.clone());
-    while let Some(klass) = current.clone() {
-        let wrapper = RObject::class(klass.clone(), vm);
-        if wrapper.ivar.borrow().contains_key(name) {
-            wrapper.ivar.borrow_mut().insert(Rc::from(name), value);
-            return;
+fn cvar_set(vm: &mut VM, name: &str, val: Rc<RObject>) -> Result<(), Error> {
+    let scope = cvar_module(vm);
+    let mut target = RObject::class_or_module(scope.clone(), vm);
+    for m in scope.chain() {
+        let obj = RObject::class_or_module(m, vm);
+        if obj.ivar.borrow().contains_key(name) {
+            target = obj;
+            break;
         }
-        current = klass.super_class.clone();
     }
-    let wrapper = RObject::class(cls, vm);
-    wrapper.ivar.borrow_mut().insert(Rc::from(name), value);
+    target.check_frozen()?;
+    target.set_ivar(name, val);
+    Ok(())
 }
 
 pub(crate) fn op_getconst(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
@@ -3074,4 +3069,17 @@ fn return_from_method(vm: &mut VM, value: Rc<RObject>) -> Result<(), Error> {
         }
     }
     do_return(vm, Some(value))
+}
+
+fn cvar_module(vm: &VM) -> Rc<RModule> {
+    match &vm.lexical_scope {
+        TargetContext::Class(c) => c
+            .attached
+            .borrow()
+            .as_ref()
+            .and_then(|w| w.upgrade())
+            .and_then(|o| o.namespace().ok())
+            .unwrap_or_else(|| c.module.clone()),
+        TargetContext::Module(m) => m.clone(),
+    }
 }
