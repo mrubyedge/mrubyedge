@@ -90,16 +90,6 @@ pub(crate) fn initialize_enumerable(vm: &mut VM) {
     );
 }
 
-fn rproc_from_rust_block(vm: &mut VM, rfn: RFn) -> Result<Rc<RObject>, Error> {
-    vm.push_fnblock(Rc::new(rfn))?;
-    let block = RProc {
-        is_fnblock: true,
-        block_self: vm.getself().ok(),
-        ..RProc::default()
-    };
-    Ok(RObject::proc(block).to_refcount_assigned())
-}
-
 // Shared recipe for Enumerable methods that delegate to the receiver's each.
 // When the user block breaks, the wrapper records the value and re-raises so
 // each aborts (its iterator boundary consumes the pending exception); the
@@ -332,32 +322,29 @@ fn mrb_enumerable_minmax(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
 }
 
 // Enumerable#compact: Returns a new array with nil values removed
-fn mrb_enumerable_compact(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+fn mrb_enumerable_compact(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let results: Rc<RObject> = RObject::array(vec![]).to_refcount_assigned();
     let results_ref = results.clone();
-    let wrapping_block: RFn = Box::new(move |vm: &mut VM, args: &[Rc<RObject>]| {
-        if !args[0].is_nil() {
-            mrb_funcall(
-                vm,
-                Some(results_ref.clone()),
-                "push",
-                std::slice::from_ref(&args[0]),
-            )?;
+    let wrapping_block: RFn = Box::new(move |_: &mut VM, args: &[Rc<RObject>]| {
+        let item = super::collection::yielded_element(args);
+        if !item.is_nil() {
+            results_ref.array_borrow_mut()?.push(item);
         }
         Ok(RObject::nil_rc())
     });
 
     let this = vm.getself()?;
-    let block = rproc_from_rust_block(vm, wrapping_block)?;
+    let block = mrb_native_proc(vm, wrapping_block)?;
     mrb_funcall_with_block(vm, Some(this.clone()), "each", &[], Some(block))?;
-    vm.pop_fnblock()?;
 
     Ok(results)
 }
 
 // Enumerable#count: Returns the number of elements (with optional condition)
 // Enumerable#uniq: Returns a new array with duplicate values removed
-fn mrb_enumerable_uniq(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+fn mrb_enumerable_uniq(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let this = vm.getself()?;
     let array = mrb_funcall(vm, Some(this), "to_a", &[])?;
     let collected: Vec<Rc<RObject>> = array.as_ref().try_into()?;
