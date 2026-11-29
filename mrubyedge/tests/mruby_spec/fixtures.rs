@@ -4,6 +4,7 @@ use mrubyedge::{
 };
 
 mod env;
+mod exception;
 mod kernel;
 mod string;
 mod sysfail;
@@ -26,5 +27,6 @@ pub(super) fn install(vm: &mut VM) {
     string::install(vm);
     env::install(vm);
     kernel::install(vm);
+    exception::install(vm);
     vformat::install(vm);
 }
