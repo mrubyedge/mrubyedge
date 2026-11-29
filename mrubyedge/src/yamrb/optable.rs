@@ -1556,11 +1556,11 @@ pub(crate) fn do_op_send_with_id(
     if !method.is_rb_func {
         // Ruby callees read registers directly. method_missing has already
         // inserted the method name and shifted the positional arguments.
-        let mut args = Vec::with_capacity(n + usize::from(blk_index.is_some()));
+        let mut args = Vec::with_capacity(n + usize::from(!block.is_nil()));
         for i in 0..n {
             args.push(vm.get_current_regs_cloned(a as usize + i + 1)?);
         }
-        if blk_index.is_some() {
+        if !block.is_nil() {
             args.push(block.clone());
         }
 
@@ -1571,7 +1571,7 @@ pub(crate) fn do_op_send_with_id(
             .ok_or_else(|| Error::internal("function not found"))?;
         vm.current_regs_offset += a as usize;
 
-        let res = func(vm, &args);
+        let res = vm.invoke_native(&func, &args, (!block.is_nil()).then(|| block.clone()));
         if let Err(error) = &res {
             vm.prepare_exception(error, Some(&method_id.name));
         }
@@ -1866,13 +1866,13 @@ pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
             Error::internal(format!("functon registerd but no entry found: {}", &sym_id))
         })?;
         if has_block {
-            args.push(block);
+            args.push(block.clone());
         }
         vm.kargs.borrow_mut().replace(kwargs);
         kwarg_op_enter(vm, 0);
         vm.current_regs()[a].replace(recv);
         vm.current_regs_offset += a;
-        let res = func(vm, &args);
+        let res = vm.invoke_native(&func, &args, (!block.is_nil()).then(|| block.clone()));
         vm.current_regs_offset -= a;
         kwarg_op_return(vm);
         vm.current_regs()[a + 1..=block_index].fill(None);

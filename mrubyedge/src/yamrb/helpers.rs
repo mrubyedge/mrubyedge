@@ -276,10 +276,10 @@ pub fn mrb_funcall_with_block(
         let prev = vm.current_regs()[0].replace(recv.clone());
         let func = vm.fn_table.get(method.func.unwrap()).unwrap();
         let mut native_args = args.to_vec();
-        if let Some(block) = block {
-            native_args.push(block);
+        if let Some(block) = &block {
+            native_args.push(block.clone());
         }
-        let res = func(vm, &native_args);
+        let res = vm.invoke_native(&func, &native_args, block);
         if let Err(error) = &res {
             vm.prepare_exception(error, Some(name));
         }

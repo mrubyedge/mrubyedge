@@ -118,6 +118,7 @@ pub struct VM {
     pub break_landing: RefCell<Option<(Rc<Breadcrumb>, usize)>>,
     pub kargs: RefCell<Option<RHashMap<RSym, Rc<RObject>>>>,
     pub current_kargs: RefCell<Option<Rc<KArgs>>>,
+    pub(crate) native_block: Option<Rc<RObject>>,
     pub target_class: TargetContext,
     pub exception: Option<Rc<RException>>,
     /// Bumped on every constant assignment; per-site constant caches are
@@ -273,6 +274,26 @@ impl RFnStack {
 }
 
 impl VM {
+    pub(crate) fn native_args<'a>(&self, args: &'a [Rc<RObject>]) -> &'a [Rc<RObject>] {
+        if self.native_block.is_some() && !args.is_empty() {
+            &args[..args.len() - 1]
+        } else {
+            args
+        }
+    }
+
+    pub(crate) fn invoke_native(
+        &mut self,
+        func: &RFn,
+        args: &[Rc<RObject>],
+        block: Option<Rc<RObject>>,
+    ) -> Result<Rc<RObject>, Error> {
+        let prev = std::mem::replace(&mut self.native_block, block);
+        let result = func(self, args);
+        self.native_block = prev;
+        result
+    }
+
     pub(crate) fn initialize_locals(&mut self, supplied: usize) {
         let nlocals = self.current_irep.nlocals;
         if supplied < nlocals {
@@ -388,6 +409,7 @@ impl VM {
             break_landing,
             kargs,
             current_kargs,
+            native_block: None,
             target_class,
             exception,
             const_version,
