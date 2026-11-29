@@ -189,7 +189,7 @@ pub(crate) fn invoke_block(
             native_args.push(explicit.clone());
         }
         let previous_self = vm.current_regs()[0].replace(recv);
-        kwarg_op_enter(vm, 0);
+        kwarg_op_enter(vm);
         let result = vm.invoke_native(&callback.0, &native_args, passed_block);
         kwarg_op_return(vm);
         vm.current_regs()[0] = previous_self;

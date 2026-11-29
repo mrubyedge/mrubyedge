@@ -60,9 +60,8 @@ type MethodNameCache = HashMap<(u64, usize, u64), (Rc<RModule>, RProc)>;
 
 #[derive(Debug)]
 pub struct KArgs {
-    pub dictionary: Option<Rc<RObject>>,
-    pub args: RefCell<RHashMap<RSym, Rc<RObject>>>,
-    pub kwrest_reg: Cell<usize>,
+    /// Ruby keyword dictionaries retain key types and insertion order.
+    pub args: Option<Rc<RObject>>,
     pub upper: Option<Rc<KArgs>>,
 }
 
@@ -292,7 +291,7 @@ impl VM {
         self.current_kargs
             .borrow()
             .as_ref()
-            .and_then(|kw| kw.dictionary.clone())
+            .and_then(|kw| kw.args.clone())
     }
 
     pub(crate) fn lexical_method(&self) -> Option<Rc<CALLINFO>> {
@@ -973,15 +972,19 @@ impl VM {
     }
 
     pub fn get_kwargs(&self) -> Option<RHashMap<String, Rc<RObject>>> {
-        let kwargs = self.current_kargs.borrow().clone();
-        kwargs.map(|kargs| {
-            kargs
-                .args
-                .borrow()
-                .iter()
-                .map(|(k, v)| (k.name.clone(), v.clone()))
-                .collect()
-        })
+        let context = self.current_kargs.borrow();
+        let keywords = context.as_ref()?.args.as_ref();
+        let mut names = RHashMap::default();
+        if let Some(hash) = keywords
+            && let RValue::Hash(entries) = &hash.value
+        {
+            for (key, value) in entries.borrow().values() {
+                if let Ok(name) = key.intern() {
+                    names.insert(name.name, value.clone());
+                }
+            }
+        }
+        Some(names)
     }
 
     pub(crate) fn register_fn(&mut self, f: RFn) -> usize {

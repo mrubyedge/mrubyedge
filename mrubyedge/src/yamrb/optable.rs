@@ -1547,7 +1547,7 @@ pub(crate) fn do_op_send_with_id(
             args.push(block.clone());
         }
 
-        kwarg_op_enter(vm, 0);
+        kwarg_op_enter(vm);
 
         let func = vm
             .get_fn(method.func.unwrap())
@@ -1630,34 +1630,11 @@ fn unshift_method_name(vm: &mut VM, method_id: &RSym, a: usize, total_args: usiz
     vm.current_regs()[a + 1].replace(method_name);
 }
 
-pub(crate) fn kwarg_op_enter(vm: &mut VM, rest_pos: usize) {
-    let kwrest_reg = Cell::new(rest_pos);
-    let dictionary = vm.kargs.borrow().clone();
-    let current_arg = if let Some(args) = vm.kargs.borrow_mut().take() {
-        let RValue::Hash(entries) = &args.value else {
-            unreachable!("keyword dictionary")
-        };
-        let args = entries
-            .borrow()
-            .values()
-            .filter_map(|(k, v)| Some((k.intern().ok()?, v.clone())))
-            .collect();
-        let upper = vm.current_kargs.borrow_mut().take();
-        KArgs {
-            dictionary,
-            args: RefCell::new(args),
-            kwrest_reg,
-            upper,
-        }
-    } else {
-        KArgs {
-            dictionary,
-            args: RefCell::new(RHashMap::default()),
-            kwrest_reg,
-            upper: None,
-        }
-    };
-    vm.current_kargs.borrow_mut().replace(Rc::new(current_arg));
+pub(crate) fn kwarg_op_enter(vm: &mut VM) {
+    let args = vm.kargs.borrow_mut().take();
+    let upper = vm.current_kargs.borrow_mut().take();
+    vm.current_kargs
+        .replace(Some(Rc::new(KArgs { args, upper })));
 }
 
 pub(crate) fn kwarg_op_return(vm: &mut VM) {
@@ -1838,7 +1815,7 @@ pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
             args.push(block.clone());
         }
         vm.kargs.replace(keywords);
-        kwarg_op_enter(vm, 0);
+        kwarg_op_enter(vm);
         vm.current_regs()[a].replace(recv);
         vm.current_regs_offset += a;
         let res = vm.invoke_native(&func, &args, (!block.is_nil()).then(|| block.clone()));
@@ -1994,7 +1971,7 @@ pub(crate) fn op_enter(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     vm.current_regs()[block_pos].replace(block);
     vm.pc.set(vm.pc.get() + optional_count);
 
-    kwarg_op_enter(vm, if arg_info.d > 0 { kwrest_pos } else { 0 });
+    kwarg_op_enter(vm);
     if keyword_slot > 0 {
         let mut map = RHashMap::default();
         for (k, v) in vm.get_kwargs().unwrap_or_default().iter() {
@@ -2034,19 +2011,17 @@ pub(crate) fn op_keyend(vm: &mut VM, _operand: &Fetched) -> Result<(), Error> {
 
 pub(crate) fn op_karg(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
-    let val = {
-        let key = vm.current_irep.syms[b as usize].clone();
-        let kargs = vm.current_kargs.borrow();
-        let kargs = kargs
-            .as_ref()
-            .ok_or_else(|| Error::internal("no kargs found"))?;
-
-        let mut args = kargs.args.borrow_mut();
-        args.remove(&key).ok_or_else(|| {
-            Error::ArgumentError(format!("keyword argument '{}' not found", key.name))
-        })?
-    };
-    vm.current_regs()[a as usize].replace(val);
+    let name = &vm.current_irep.syms[b as usize].name;
+    let key = ValueHasher::Symbol(name.clone());
+    let pair = vm.keyword_hash().and_then(|hash| {
+        let RValue::Hash(entries) = &hash.value else {
+            return None;
+        };
+        entries.borrow_mut().remove(&key)
+    });
+    let (_, value) =
+        pair.ok_or_else(|| Error::ArgumentError(format!("missing keyword: {name}")))?;
+    vm.current_regs()[a as usize] = Some(value);
     Ok(())
 }
 
