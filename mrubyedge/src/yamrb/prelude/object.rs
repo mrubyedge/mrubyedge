@@ -4,7 +4,8 @@ use crate::{
     Error,
     yamrb::{
         helpers::{
-            mrb_call_block_breakable, mrb_call_block_under, mrb_define_cmethod, mrb_define_cmethod_fast, mrb_funcall, mrb_funcall_with_block,
+            mrb_call_block_breakable, mrb_call_block_under, mrb_define_cmethod,
+            mrb_define_cmethod_fast, mrb_funcall, mrb_funcall_with_block,
         },
         value::*,
         vm::VM,
@@ -41,10 +42,7 @@ pub(crate) fn initialize_object(vm: &mut VM) {
     let platform = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
     for (name, s) in [
         ("MRUBY_PLATFORM", platform),
-        (
-            "MRUBY_REVISION",
-            env!("MRUBY_REVISION").to_string(),
-        ),
+        ("MRUBY_REVISION", env!("MRUBY_REVISION").to_string()),
     ] {
         let value = RObject::string(s).to_refcount_assigned();
         value.freeze();
@@ -73,21 +71,26 @@ pub(crate) fn initialize_object(vm: &mut VM) {
 
 pub(crate) fn initialize_kernel(vm: &mut VM) {
     let object_class = vm.define_module("Kernel", None);
-    mrb_define_cmethod(vm, object_class.clone(), "inspect", Box::new(inspect));
-    mrb_define_cmethod(vm, object_class.clone(), "`", Box::new(backtick));
-    mrb_define_cmethod(vm, object_class.clone(), "hash", Box::new(mrb_object_object_id));
-    mrb_define_cmethod(vm, object_class.clone(), "eql?", Box::new(mrb_object_double_eq));
-    mrb_define_cmethod(vm, object_class.clone(), "initialize_copy", Box::new(mrb_object_initialize));
-    mrb_define_cmethod(vm, object_class.clone(), "clone", Box::new(clone_object));
-    mrb_define_cmethod(vm, object_class.clone(), "dup", Box::new(dup));
-    mrb_define_cmethod(vm, object_class.clone(), "remove_instance_variable", Box::new(remove_ivar));
-    mrb_define_cmethod(vm, object_class.clone(), "instance_variables", Box::new(ivars));
-    mrb_define_cmethod(vm, object_class.clone(), "instance_variable_defined?", Box::new(ivar_defined));
-    mrb_define_cmethod(vm, object_class.clone(), "instance_variable_set", Box::new(ivar_set));
-    mrb_define_cmethod(vm, object_class.clone(), "instance_variable_get", Box::new(ivar_get));
-    mrb_define_cmethod(vm, object_class.clone(), "respond_to_missing?", Box::new(mrb_object_nil_p));
-    mrb_define_cmethod(vm, object_class.clone(), "send", Box::new(object_send));
-        let basic = vm.get_class_by_name("BasicObject");
+    let methods: &[(&str, NativeMethod)] = &[
+        ("inspect", inspect),
+        ("`", backtick),
+        ("hash", mrb_object_object_id),
+        ("eql?", mrb_object_double_eq),
+        ("initialize_copy", mrb_object_initialize),
+        ("clone", clone_object),
+        ("dup", dup),
+        ("remove_instance_variable", remove_ivar),
+        ("instance_variables", ivars),
+        ("instance_variable_defined?", ivar_defined),
+        ("instance_variable_set", ivar_set),
+        ("instance_variable_get", ivar_get),
+        ("respond_to_missing?", mrb_object_nil_p),
+        ("send", object_send),
+    ];
+    for &(name, method) in methods {
+        mrb_define_cmethod(vm, object_class.clone(), name, Box::new(method));
+    }
+    let basic = vm.get_class_by_name("BasicObject");
     let singleton = RObject::class_or_module(object_class.clone(), vm)
         .initialize_or_get_singleton_class_for_class(vm);
     let module_functions: &[(&str, NativeMethod)] = &[
@@ -121,7 +124,10 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
     }
     mrb_define_cmethod_fast(vm, basic, "!=", FastOp::NumNe, Box::new(mrb_object_not_eq));
 
-    vm.object_class.mixed_in_modules.borrow_mut().push(object_class.clone());
+    vm.object_class
+        .mixed_in_modules
+        .borrow_mut()
+        .push(object_class.clone());
     #[cfg(feature = "wasi")]
     {
         mrb_define_cmethod(vm, object_class.clone(), "puts", Box::new(mrb_kernel_puts));
@@ -134,7 +140,7 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
         );
     }
 
-                mrb_define_cmethod(
+    mrb_define_cmethod(
         vm,
         object_class.clone(),
         "===",
@@ -146,9 +152,9 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
         "object_id",
         Box::new(mrb_object_object_id),
     );
-        mrb_define_cmethod(vm, object_class.clone(), "to_s", Box::new(mrb_object_to_s));
-            mrb_define_cmethod(vm, object_class.clone(), "nil?", Box::new(mrb_object_nil_p));
-                mrb_define_cmethod(vm, object_class.clone(), "is_a?", Box::new(mrb_object_is_a));
+    mrb_define_cmethod(vm, object_class.clone(), "to_s", Box::new(mrb_object_to_s));
+    mrb_define_cmethod(vm, object_class.clone(), "nil?", Box::new(mrb_object_nil_p));
+    mrb_define_cmethod(vm, object_class.clone(), "is_a?", Box::new(mrb_object_is_a));
     mrb_define_cmethod(
         vm,
         object_class.clone(),
@@ -168,13 +174,13 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
         FastOp::NumCmp,
         Box::new(mrb_object_compare),
     );
-        mrb_define_cmethod(
+    mrb_define_cmethod(
         vm,
         object_class.clone(),
         "extend",
         Box::new(mrb_object_extend),
     );
-        mrb_define_cmethod(
+    mrb_define_cmethod(
         vm,
         object_class.clone(),
         "respond_to?",
