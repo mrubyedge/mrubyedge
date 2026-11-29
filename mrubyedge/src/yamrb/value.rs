@@ -1145,6 +1145,7 @@ pub enum Visibility {
 /// Ruby module with methods, constants, and mixin relationships.
 #[derive(Debug, Clone)]
 pub struct RModule {
+    pub(crate) prepended: RefCell<Vec<Rc<RModule>>>,
     pub(crate) undefined: RefCell<RHashSet<String>>,
     pub(crate) visibility: RefCell<RHashMap<String, Visibility>>,
     pub(crate) assigned_name: RefCell<Option<String>>,
@@ -1202,6 +1203,7 @@ impl RModule {
             assigned_name: Default::default(),
             visibility: Default::default(),
             undefined: Default::default(),
+            prepended: Default::default(),
             mixed_in_modules: RefCell::new(Vec::new()),
             parent: RefCell::new(None),
             singleton_class: RefCell::new(None),
@@ -1297,6 +1299,9 @@ fn collect_module_chain(
         return;
     }
 
+    for m in module.prepended.borrow().iter() {
+        collect_module_chain(m, chain, visited);
+    }
     chain.push(module.clone());
     let mixed_in = module.mixed_in_modules.borrow();
     for mixin in mixed_in.iter() {
@@ -1416,7 +1421,7 @@ fn collect_class_chain(
     }
 
     if let Some(super_class) = &class.super_class {
-        collect_class_chain(super_class, chain, visited);
+        collect_class_chain(super_class, chain, &mut RHashSet::default());
     }
 }
 

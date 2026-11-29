@@ -2,7 +2,11 @@ use std::rc::Rc;
 
 use crate::{
     Error,
-    yamrb::{helpers::{mrb_define_cmethod, mrb_funcall}, value::*, vm::VM},
+    yamrb::{
+        helpers::{mrb_define_cmethod, mrb_funcall},
+        value::*,
+        vm::VM,
+    },
 };
 
 type Value = Rc<RObject>;
@@ -26,12 +30,32 @@ pub(crate) fn arity(given: usize, min: usize, max: usize) -> Result<(), Error> {
 
 pub(crate) fn initialize_module(vm: &mut VM) {
     let module_class = vm.define_standard_class("Module");
-    mrb_define_cmethod(vm, module_class.clone(), "remove_const", Box::new(remove_const));
+    mrb_define_cmethod(
+        vm,
+        module_class.clone(),
+        "remove_const",
+        Box::new(remove_const),
+    );
     mrb_define_cmethod(vm, module_class.clone(), "const_set", Box::new(const_set));
-    mrb_define_cmethod(vm, module_class.clone(), "const_missing", Box::new(const_missing));
+    mrb_define_cmethod(
+        vm,
+        module_class.clone(),
+        "const_missing",
+        Box::new(const_missing),
+    );
     mrb_define_cmethod(vm, module_class.clone(), "const_get", Box::new(const_get));
-    mrb_define_cmethod(vm, module_class.clone(), "const_defined?", Box::new(const_defined));
-    mrb_define_cmethod(vm, module_class.clone(), "method_defined?", Box::new(method_defined));
+    mrb_define_cmethod(
+        vm,
+        module_class.clone(),
+        "const_defined?",
+        Box::new(const_defined),
+    );
+    mrb_define_cmethod(
+        vm,
+        module_class.clone(),
+        "method_defined?",
+        Box::new(method_defined),
+    );
     mrb_define_cmethod(
         vm,
         module_class.clone(),
@@ -81,22 +105,7 @@ fn mrb_module_include(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
 /// Public helper.
 /// Includes `mixin` module into `target`.
 pub fn mrb_include_module(target: &impl AsModule, mixin: Rc<RModule>) -> Result<(), Error> {
-    let target = target.as_module();
-    if Rc::ptr_eq(&target, &mixin) {
-        return Err(Error::RuntimeError("cannot include itself".to_string()));
-    }
-
-    let already_present = {
-        let modules = target.mixed_in_modules.borrow();
-        modules.iter().any(|m| Rc::ptr_eq(m, &mixin))
-    };
-
-    if already_present {
-        return Err(Error::RuntimeError("module already included".to_string()));
-    }
-
-    target.mixed_in_modules.borrow_mut().insert(0, mixin);
-    Ok(())
+    mix_module(&target.as_module(), mixin, false)
 }
 
 fn mrb_module_ancestors(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -255,4 +264,25 @@ fn remove_const(vm: &mut VM, args: &[Value]) -> ResultValue {
         .borrow_mut()
         .remove(&name)
         .ok_or_else(|| Error::NameError(format!("constant {name} not defined")))
+}
+
+fn mix_module(target: &Rc<RModule>, mixin: Rc<RModule>, prepend: bool) -> Result<(), Error> {
+    if mixin.chain().iter().any(|m| Rc::ptr_eq(m, target)) {
+        return Err(Error::ArgumentError("cyclic include detected".into()));
+    }
+    if build_module_lookup_chain(target)
+        .iter()
+        .any(|m| Rc::ptr_eq(m, &mixin))
+    {
+        return Ok(());
+    }
+    let list = if prepend {
+        &target.prepended
+    } else {
+        &target.mixed_in_modules
+    };
+    if !list.borrow().iter().any(|m| Rc::ptr_eq(m, &mixin)) {
+        list.borrow_mut().insert(0, mixin);
+    }
+    Ok(())
 }
