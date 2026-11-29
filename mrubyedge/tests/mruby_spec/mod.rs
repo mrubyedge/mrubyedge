@@ -95,6 +95,9 @@ fn execute(file: &str) {
     let mut vm = VM::empty();
     install(&mut vm);
     eval(&mut vm, include_str!("helpers.rb"), "helpers.rb");
+    let stress = std::env::var("MRUBYEDGE_SPEC_STRESS").as_deref() != Ok("0");
+    vm.globals
+        .insert("$mrbtest_stress".into(), RObject::boolean_rc(stress));
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/mruby_spec/upstream/t")
         .join(file);
@@ -115,8 +118,8 @@ fn execute(file: &str) {
 }
 
 fn install(vm: &mut VM) {
-    fixtures::install(vm);
     events::install(vm);
+    fixtures::install(vm);
     mrb_define_cmethod(
         vm,
         vm.object_class.clone(),
