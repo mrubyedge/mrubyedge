@@ -16,6 +16,7 @@ pub(crate) fn initialize_exception(vm: &mut VM) {
     let _ = vm.define_standard_class_with_superclass("TypeError", std_exp_class.clone());
     let _ = vm.define_standard_class_with_superclass("ArgumentError", std_exp_class.clone());
     let _ = vm.define_standard_class_with_superclass("LocalJumpError", std_exp_class.clone());
+    vm.define_standard_class_with_superclass("IndexError", std_exp_class.clone());
     let _ = vm.define_standard_class_with_superclass("RangeError", std_exp_class.clone());
     let _ =
         vm.define_standard_class_with_superclass("NoMatchingPatternError", std_exp_class.clone());
