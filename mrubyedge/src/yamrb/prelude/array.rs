@@ -134,6 +134,14 @@ pub(crate) fn initialize_array(vm: &mut VM) {
 
     let enumerable_module = vm.get_module_by_name("Enumerable");
     mrb_include_module(&array_class, enumerable_module).expect("failed to include Enumerable");
+    for name in ["==", "eql?", "<=>"] {
+        mrb_define_cmethod(
+            vm,
+            array_class.clone(),
+            name,
+            Box::new(move |vm, args| array_compare(vm, args, name)),
+        );
+    }
 }
 
 pub fn mrb_array_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -775,4 +783,58 @@ fn test_mrb_array_size() {
     let ret = helpers::mrb_funcall(&mut vm, Some(data), "size", &[]).expect("size failed");
     let ret: i64 = ret.as_ref().try_into().expect("size is not integer");
     assert_eq!(ret, 3);
+}
+
+fn array_compare(
+    vm: &mut VM,
+    args: &[Rc<RObject>],
+    method: &'static str,
+) -> Result<Rc<RObject>, Error> {
+    let this = vm.getself()?;
+    let [other] = vm.native_args(args) else {
+        return Err(Error::ArgumentError("expected one argument".into()));
+    };
+    let ordered = method == "<=>";
+    let RValue::Array(right) = &other.value else {
+        return Ok(if ordered {
+            RObject::nil_rc()
+        } else {
+            RObject::boolean_rc(false)
+        });
+    };
+    let tie = || {
+        if ordered {
+            RObject::integer_rc(0)
+        } else {
+            RObject::boolean_rc(true)
+        }
+    };
+    if Rc::ptr_eq(&this, other) {
+        return Ok(tie());
+    }
+    Ok(
+        super::collection::nonrecursive(vm, &this, other, method, |vm| {
+            let left: Vec<Rc<RObject>> = this.as_ref().try_into()?;
+            let right = right.borrow().clone();
+            if !ordered && left.len() != right.len() {
+                return Ok(RObject::boolean_rc(false));
+            }
+            for (a, b) in left.iter().zip(&right) {
+                if ordered {
+                    let sign = mrb_funcall(vm, Some(a.clone()), method, std::slice::from_ref(b))?;
+                    if !matches!(sign.value, RValue::Integer(0)) {
+                        return Ok(sign);
+                    }
+                } else if !super::collection::equal(vm, a, b, method)? {
+                    return Ok(RObject::boolean_rc(false));
+                }
+            }
+            Ok(if ordered {
+                RObject::integer_rc(left.len().cmp(&right.len()) as i64)
+            } else {
+                tie()
+            })
+        })?
+        .unwrap_or_else(tie),
+    )
 }

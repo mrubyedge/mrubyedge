@@ -903,6 +903,7 @@ impl RObject {
     pub(crate) fn array_borrow_mut(
         &self,
     ) -> Result<std::cell::RefMut<'_, Vec<Rc<RObject>>>, Error> {
+        self.check_frozen()?;
         match &self.value {
             RValue::Array(arr) => Ok(arr.borrow_mut()),
             _ => Err(Error::TypeMismatch),
