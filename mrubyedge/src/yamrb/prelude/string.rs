@@ -299,23 +299,6 @@ fn mrb_string_size(vm: &mut VM, _: &[Value]) -> ResultValue {
 }
 
 // Returns self with UTF-8 flag set to false (binary encoding).
-fn mrb_string_chomp_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let s: String = this.as_ref().try_into()?;
-    let result = s
-        .strip_suffix("\r\n")
-        .or_else(|| s.strip_suffix('\n'))
-        .or_else(|| s.strip_suffix('\r'))
-        .unwrap_or(&s);
-
-    if result.len() != s.len() {
-        *this.string_borrow_mut()? = result.as_bytes().to_vec();
-        Ok(this)
-    } else {
-        Ok(RObject::nil_rc())
-    }
-}
-
 fn mrb_string_to_sym(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: String = vm.getself()?.as_ref().try_into()?;
     Ok(Rc::new(RObject::symbol(RSym::new(this))))
