@@ -3,6 +3,7 @@ use mrubyedge::{
     yamrb::{value::RFn, vm::VM},
 };
 
+mod string;
 mod sysfail;
 mod vformat;
 
@@ -12,5 +13,6 @@ fn unavailable(reason: &'static str) -> RFn {
 
 pub(super) fn install(vm: &mut VM) {
     sysfail::install(vm);
+    string::install(vm);
     vformat::install(vm);
 }

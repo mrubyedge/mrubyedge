@@ -1,9 +1,9 @@
+use std::ops::Range;
 use super::module::arity;
 use super::numeric::arg;
 use super::numeric::as_integer;
 use crate::yamrb::helpers::mrb_call_block;
 use crate::yamrb::helpers::mrb_call_block_breakable;
-use std::ops::Range;
 use std::rc::Rc;
 
 use crate::{
@@ -26,24 +26,7 @@ type StringMethod = fn(&mut VM, &[Value]) -> ResultValue;
 pub(crate) fn initialize_string(vm: &mut VM) {
     let string_class = vm.define_standard_class("String");
 
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "to_sym",
-        Box::new(mrb_string_to_sym),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "intern",
-        Box::new(mrb_string_to_sym),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "unpack",
-        Box::new(mrb_string_unpack),
-    );
+    
     mrb_define_cmethod(vm, string_class.clone(), "size", Box::new(mrb_string_size));
     mrb_define_cmethod(
         vm,
@@ -59,35 +42,20 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         Box::new(|_, _| Ok(text("UTF-8"))),
     );
     mrb_define_cmethod(vm, string_class.clone(), "initialize", Box::new(initialize));
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "initialize_copy",
-        Box::new(replace),
-    );
+    mrb_define_cmethod(vm, string_class.clone(), "initialize_copy", Box::new(replace));
     mrb_define_cmethod(vm, string_class.clone(), "replace", Box::new(replace));
     mrb_define_cmethod(vm, string_class.clone(), "<=>", Box::new(compare));
     mrb_define_cmethod(vm, string_class.clone(), "==", Box::new(equal));
     mrb_define_cmethod(vm, string_class.clone(), "eql?", Box::new(equal));
     mrb_define_cmethod(vm, string_class.clone(), "hash", Box::new(hash));
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "to_s",
-        Box::new(super::object::mrb_self),
-    );
+    mrb_define_cmethod(vm, string_class.clone(), "to_s", Box::new(super::object::mrb_self));
     mrb_define_cmethod(vm, string_class.clone(), "b", Box::new(binary));
     mrb_define_cmethod(vm, string_class.clone(), "+", Box::new(add));
     mrb_define_cmethod(vm, string_class.clone(), "*", Box::new(multiply));
     mrb_define_cmethod(vm, string_class.clone(), "<<", Box::new(append));
     mrb_define_cmethod(vm, string_class.clone(), "clear", Box::new(clear));
     mrb_define_cmethod(vm, string_class.clone(), "empty?", Box::new(empty));
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "length",
-        Box::new(mrb_string_size),
-    );
+    mrb_define_cmethod(vm, string_class.clone(), "length", Box::new(mrb_string_size));
     mrb_define_cmethod(vm, string_class.clone(), "bytesize", Box::new(bytesize));
     mrb_define_cmethod(vm, string_class.clone(), "bytes", Box::new(bytes));
     mrb_define_cmethod(vm, string_class.clone(), "chars", Box::new(chars));
@@ -157,6 +125,9 @@ pub(crate) fn initialize_string(vm: &mut VM) {
     }
     mrb_define_cmethod(vm, string_class.clone(), "to_i", Box::new(to_i));
     mrb_define_cmethod(vm, string_class.clone(), "to_f", Box::new(to_f));
+    mrb_define_cmethod(vm, string_class.clone(), "to_sym", Box::new(intern));
+    mrb_define_cmethod(vm, string_class.clone(), "intern", Box::new(intern));
+    mrb_define_cmethod(vm, string_class.clone(), "unpack", Box::new(mrb_string_unpack));
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
@@ -197,7 +168,7 @@ fn bytes_of<const N: usize>(value: &[u8], cursor: usize) -> Result<[u8; N], Erro
 fn mrb_string_unpack(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
     let value: Vec<u8> = this.as_ref().try_into()?;
-    let format: Vec<u8> = args[0].as_ref().try_into()?;
+    let format = borrowed_bytes(arg(args)?)?;
     let mut cursor: usize = 0;
     let result = Rc::new(RObject::array(Vec::new()));
 
@@ -211,7 +182,7 @@ fn mrb_string_unpack(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
             b'q' => {
                 let value = i64::from_le_bytes(bytes_of::<8>(&value, cursor)?);
                 cursor += 8;
-                value as i64
+                value
             }
             b'L' | b'I' => {
                 let value = u32::from_le_bytes(bytes_of::<4>(&value, cursor)?);
@@ -251,7 +222,7 @@ fn mrb_string_unpack(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
                 return Err(Error::RuntimeError("Unsupported format".to_string()));
             }
         };
-        mrb_array_push(result.clone(), &[RObject::integer_rc(value as i64)])?;
+        mrb_array_push(result.clone(), &[RObject::integer_rc(value)])?;
     }
 
     Ok(result)
@@ -307,11 +278,6 @@ fn mrb_string_size(vm: &mut VM, _: &[Value]) -> ResultValue {
 }
 
 // Returns self with UTF-8 flag set to false (binary encoding).
-fn mrb_string_to_sym(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    Ok(Rc::new(RObject::symbol(RSym::new(this))))
-}
-
 /// Returns an array of characters.
 /// If UTF-8 flag is true, splits by runes (UTF-8 characters).
 /// If UTF-8 flag is false, splits by bytes.
@@ -1187,4 +1153,11 @@ fn to_f(vm: &mut VM, args: &[Value]) -> ResultValue {
     } else {
         number
     }))
+}
+
+fn intern(vm: &mut VM, _: &[Value]) -> ResultValue {
+    let bytes = data(&*vm.getself()?)?;
+    let symbol = String::from_utf8(bytes)
+        .map_err(|_| Error::ArgumentError("invalid symbol encoding".into()))?;
+    Ok(RObject::symbol(crate::yamrb::value::RSym::new(symbol)).to_refcount_assigned())
 }
