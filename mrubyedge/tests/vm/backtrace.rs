@@ -44,6 +44,18 @@ fn runtime_error_backtrace() {
 }
 
 #[test]
+fn hash_index_read_error_backtrace() {
+    let lines = trace("h = {}\nkey = []\nh[key]");
+    assert_eq!(lines[0], "trace.rb:3:in []");
+}
+
+#[test]
+fn hash_index_write_error_backtrace() {
+    let lines = trace("h = {}\nkey = []\nh[key] = 1");
+    assert_eq!(lines[0], "trace.rb:3:in []=");
+}
+
+#[test]
 fn ensure_preserves_original_backtrace() {
     let code = r#"
     def fail
