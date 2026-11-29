@@ -78,3 +78,75 @@ pub(crate) fn track(value: &Rc<RObject>) {
         heap.allocations.set(heap.allocations.get() + 1);
     });
 }
+
+impl Heap {
+    /// Collect only at safe points between instructions, after native code
+    /// releases any temporary borrows of the Ruby containers.
+    pub(crate) fn step(&self) {
+        if self.disabled.get() {
+            return;
+        }
+        let threshold = self.malloc_threshold.get() as usize;
+        if self.allocations.get() >= self.next_collection.get()
+            || (threshold != 0 && self.bytes.get() >= threshold)
+        {
+            self.collect(false);
+        }
+    }
+
+    fn collect(&self, _full: bool) {
+        let mut weak = self.objects.borrow_mut();
+        weak.retain(|object| object.strong_count() > 0);
+        self.bytes.set(0);
+        self.allocations.set(0);
+        self.next_collection.set(
+            (weak
+                .len()
+                .saturating_mul(self.interval_ratio.get() as usize)
+                / 100)
+                .max(1024),
+        );
+    }
+}
+
+pub(crate) fn initialize(vm: &mut VM) {
+    vm.define_module("GC", None);
+    let object = vm.consts["GC"].clone();
+    for (name, disabled) in [("enable", false), ("disable", true)] {
+        mrb_define_singleton_cmethod(
+            vm,
+            object.clone(),
+            name,
+            Box::new(move |vm, _| Ok(RObject::boolean_rc(vm.heap.disabled.replace(disabled)))),
+        );
+    }
+    mrb_define_singleton_cmethod(
+        vm,
+        object.clone(),
+        "start",
+        Box::new(|vm, _| {
+            vm.heap.collect(true);
+            Ok(RObject::nil_rc())
+        }),
+    );
+    mrb_define_singleton_cmethod(
+        vm,
+        object.clone(),
+        "stat",
+        Box::new(|vm, _| {
+            let live = vm
+                .heap
+                .objects
+                .borrow()
+                .iter()
+                .filter(|o| o.strong_count() > 0)
+                .count();
+            let mut hash = RHash::default();
+            for (name, n) in [("live", live), ("malloc_increase", vm.heap.bytes.get())] {
+                let key = RObject::symbol(name.into()).to_refcount_assigned();
+                hash.insert(key.as_hash_key()?, (key, RObject::integer_rc(n as i64)));
+            }
+            Ok(RObject::hash(hash).to_refcount_assigned())
+        }),
+    );
+}

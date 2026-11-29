@@ -873,6 +873,7 @@ impl VM {
                 }
             }
 
+            self.heap.step();
             let pc = self.pc.get();
             if pc >= self.current_irep.code.len() {
                 // reached end of the IREP
