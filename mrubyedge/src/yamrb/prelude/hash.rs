@@ -35,12 +35,9 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
         Box::new(mrb_hash_has_value),
     );
     mrb_define_cmethod(vm, hash_class.clone(), "key", Box::new(mrb_hash_key));
-    mrb_define_cmethod(vm, hash_class.clone(), "keys", Box::new(mrb_hash_keys));
     mrb_define_cmethod(vm, hash_class.clone(), "size", Box::new(mrb_hash_size));
     mrb_define_cmethod(vm, hash_class.clone(), "length", Box::new(mrb_hash_size));
     mrb_define_cmethod(vm, hash_class.clone(), "count", Box::new(mrb_hash_size));
-    mrb_define_cmethod(vm, hash_class.clone(), "to_h", Box::new(mrb_hash_to_h));
-    mrb_define_cmethod(vm, hash_class.clone(), "values", Box::new(mrb_hash_values));
     mrb_define_cmethod(
         vm,
         hash_class.clone(),
@@ -48,12 +45,6 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
         Box::new(mrb_hash_inspect),
     );
     mrb_define_cmethod(vm, hash_class.clone(), "to_s", Box::new(mrb_hash_inspect));
-    mrb_define_cmethod(
-        vm,
-        hash_class.clone(),
-        "flatten",
-        Box::new(mrb_hash_flatten),
-    );
 
     let enumerable_module = vm.get_module_by_name("Enumerable");
     mrb_include_module(&hash_class, enumerable_module).expect("failed to include Enumerable");
@@ -82,6 +73,36 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
             hash_class.clone(),
             name,
             Box::new(move |vm, args| merge(vm, args, name == "merge!")),
+        );
+    }
+    mrb_define_cmethod(
+        vm,
+        hash_class.clone(),
+        "to_h",
+        Box::new(|vm, args| {
+            arity(vm.native_args(args).len(), 0, 0)?;
+            vm.getself()
+        }),
+    );
+    for name in ["keys", "values", "flatten", "to_a"] {
+        mrb_define_cmethod(
+            vm,
+            hash_class.clone(),
+            name,
+            Box::new(move |vm, args| {
+                arity(vm.native_args(args).len(), 0, 0)?;
+                let this = vm.getself()?;
+                let mut out = Vec::new();
+                for (key, val) in table(&this)?.borrow().values() {
+                    match name {
+                        "keys" => out.push(key.clone()),
+                        "values" => out.push(val.clone()),
+                        "flatten" => out.extend([key.clone(), val.clone()]),
+                        _ => out.push(pair((key.clone(), val.clone()))),
+                    }
+                }
+                Ok(RObject::array(out).to_refcount_assigned())
+            }),
         );
     }
 }
@@ -249,66 +270,12 @@ fn mrb_hash_key(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error>
 }
 
 // Hash#keys: Returns a new array populated with the keys from this hash
-fn mrb_hash_keys(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let hash = match &this.value {
-        RValue::Hash(h) => h,
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#keys must be called on a hash".to_string(),
-            ));
-        }
-    };
-
-    let keys: Vec<Rc<RObject>> = hash.borrow().values().map(|(k, _)| k.clone()).collect();
-    Ok(RObject::array(keys).to_refcount_assigned())
-}
-
 // Hash#values: Returns a new array populated with the values from this hash
-fn mrb_hash_values(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let hash = match &this.value {
-        RValue::Hash(h) => h,
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#values must be called on a hash".to_string(),
-            ));
-        }
-    };
-
-    let values: Vec<Rc<RObject>> = hash.borrow().values().map(|(_, v)| v.clone()).collect();
-    Ok(RObject::array(values).to_refcount_assigned())
-}
-
 // Hash#merge: Returns a new hash containing the contents of other_hash and the contents of self
 // Hash#merge!: Adds the contents of other_hash to self (destructive)
 // Hash#to_h: Returns self
-fn mrb_hash_to_h(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    vm.getself()
-}
-
 // Hash#flatten: Returns a new array that is a one-dimensional flattening of this hash
 // Converts the hash to an array of [key1, value1, key2, value2, ...]
-fn mrb_hash_flatten(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let hash = match &this.value {
-        RValue::Hash(h) => h,
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#flatten must be called on a hash".to_string(),
-            ));
-        }
-    };
-
-    let mut result = Vec::new();
-    for (_, (key, value)) in hash.borrow().iter() {
-        result.push(key.clone());
-        result.push(value.clone());
-    }
-
-    Ok(RObject::array(result).to_refcount_assigned())
-}
-
 #[test]
 fn test_mrb_hash_size() {
     let mut vm = VM::empty();
