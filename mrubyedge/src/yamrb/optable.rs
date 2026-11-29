@@ -1032,7 +1032,8 @@ pub(crate) fn op_getidx(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let idx = vm.get_current_regs_cloned(a + 1)?;
     // Pristine Hash#[] on a plain Hash runs inline, as in mruby's GETIDX.
     if hash_index_fast(vm, &recv) && matches!(recv.value, RValue::Hash(_)) {
-        let val = crate::yamrb::prelude::hash::mrb_hash_get_index(recv, idx)?;
+        let val = crate::yamrb::prelude::hash::mrb_hash_get_index(recv, idx)
+            .inspect_err(|error| vm.prepare_exception(error, Some("[]")))?;
         vm.hash_fast_hits.set(vm.hash_fast_hits.get() + 1);
         vm.current_regs()[a].replace(val);
         return Ok(());
@@ -1071,7 +1072,8 @@ pub(crate) fn op_setidx(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let val = vm.get_current_regs_cloned(a + 2)?;
     // Same guard as the read side; the native returns the assigned value.
     if hash_aset_fast(vm, &recv) && matches!(recv.value, RValue::Hash(_)) {
-        let _ = crate::yamrb::prelude::hash::mrb_hash_set_index(recv, idx, val)?;
+        crate::yamrb::prelude::hash::mrb_hash_set_index(recv, idx, val)
+            .inspect_err(|error| vm.prepare_exception(error, Some("[]=")))?;
         vm.hash_fast_hits.set(vm.hash_fast_hits.get() + 1);
         return Ok(());
     }
