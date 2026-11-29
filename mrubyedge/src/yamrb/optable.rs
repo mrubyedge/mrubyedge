@@ -374,16 +374,16 @@ pub(crate) fn consume_expr(
             binary_op(vm, operand, NumericOp::Eq)?;
         }
         LT => {
-            op_lt(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Lt)?;
         }
         LE => {
-            op_le(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Le)?;
         }
         GT => {
-            op_gt(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Gt)?;
         }
         GE => {
-            op_ge(vm, operand)?;
+            binary_op(vm, operand, NumericOp::Ge)?;
         }
         ARRAY => {
             op_array(vm, operand)?;
@@ -2242,70 +2242,6 @@ fn compare_via_spaceship(
             Ok(RObject::boolean_rc(hit))
         }
     }
-}
-
-pub(crate) fn op_lt(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.get_current_regs_cloned(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => RObject::boolean_rc(n1 < n2),
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::boolean_rc(n1 < n2),
-        (RValue::Integer(n1), RValue::Float(n2)) => RObject::boolean_rc((*n1 as f64) < *n2),
-        (RValue::Float(n1), RValue::Integer(n2)) => RObject::boolean_rc(*n1 < (*n2 as f64)),
-        _ => compare_via_spaceship(vm, val1.clone(), val2.clone(), "<")?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_le(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.get_current_regs_cloned(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => RObject::boolean_rc(n1 <= n2),
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::boolean_rc(n1 <= n2),
-        (RValue::Integer(n1), RValue::Float(n2)) => RObject::boolean_rc((*n1 as f64) <= *n2),
-        (RValue::Float(n1), RValue::Integer(n2)) => RObject::boolean_rc(*n1 <= (*n2 as f64)),
-        _ => compare_via_spaceship(vm, val1.clone(), val2.clone(), "<=")?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_gt(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.get_current_regs_cloned(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => RObject::boolean_rc(n1 > n2),
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::boolean_rc(n1 > n2),
-        (RValue::Integer(n1), RValue::Float(n2)) => RObject::boolean_rc((*n1 as f64) > *n2),
-        (RValue::Float(n1), RValue::Integer(n2)) => RObject::boolean_rc(*n1 > (*n2 as f64)),
-        _ => compare_via_spaceship(vm, val1.clone(), val2.clone(), ">")?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
-}
-
-pub(crate) fn op_ge(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let a = operand.as_b()? as usize;
-    let b = a + 1;
-    let val1 = vm.get_current_regs_cloned(a)?;
-    let val2 = vm.get_current_regs_cloned(b)?;
-    let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => RObject::boolean_rc(n1 >= n2),
-        (RValue::Float(n1), RValue::Float(n2)) => RObject::boolean_rc(n1 >= n2),
-        (RValue::Integer(n1), RValue::Float(n2)) => RObject::boolean_rc((*n1 as f64) >= *n2),
-        (RValue::Float(n1), RValue::Integer(n2)) => RObject::boolean_rc(*n1 >= (*n2 as f64)),
-        _ => compare_via_spaceship(vm, val1.clone(), val2.clone(), ">=")?,
-    };
-    vm.current_regs()[a].replace(result);
-    Ok(())
 }
 
 pub(crate) fn op_array(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
