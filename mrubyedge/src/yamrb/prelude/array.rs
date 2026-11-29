@@ -338,32 +338,44 @@ pub fn mrb_array_get_index(this: Rc<RObject>, args: &[Rc<RObject>]) -> Result<Rc
 
 fn mrb_array_set_index_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
-    mrb_array_set_index(this, args)
+    mrb_array_set_index(this, vm.native_args(args))
 }
 
 pub fn mrb_array_set_index(this: Rc<RObject>, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let index: i32 = args[0].as_ref().try_into()?;
-    let value = &args[1];
-    match &this.value {
-        RValue::Array(a) => {
-            let mut a = a.borrow_mut();
-            let index = if index < 0 {
-                (a.len() as i32 + index) as usize
-            } else {
-                index as usize
-            };
-            if a.len() <= index {
-                a.insert(index, value.clone());
-            } else {
-                a[index] = value.clone();
-            }
-        }
-        _ => {
-            return Err(Error::RuntimeError(
-                "Array#push must be called on an Array".to_string(),
-            ));
-        }
+    this.check_frozen()?;
+    let (value, indices) = args
+        .split_last()
+        .ok_or_else(|| Error::ArgumentError("wrong number of arguments".into()))?;
+    let RValue::Array(array) = &this.value else {
+        return Err(Error::TypeMismatch);
     };
+    let (start, count) = array_slice(indices, array.borrow().len())?;
+    if start < 0 || count.is_some_and(|n| n < 0) {
+        return Err(Error::TaggedError(
+            "IndexError".into(),
+            "index or length out of range".into(),
+        ));
+    }
+    let replacement = if count.is_some()
+        && let RValue::Array(items) = &value.value
+    {
+        items.borrow().clone()
+    } else {
+        vec![value.clone()]
+    };
+    let start = start as usize;
+    let mut items = array.borrow_mut();
+    let padding = start.saturating_sub(items.len());
+    items
+        .try_reserve(padding.saturating_add(replacement.len()))
+        .map_err(|_| Error::RangeError("array size too big".into()))?;
+    if padding != 0 {
+        items.resize(start, RObject::nil_rc());
+    }
+    let end = start
+        .saturating_add(count.unwrap_or(1) as usize)
+        .min(items.len());
+    items.splice(start..end, replacement);
     Ok(value.clone())
 }
 
