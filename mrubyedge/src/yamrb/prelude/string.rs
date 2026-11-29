@@ -38,7 +38,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         "intern",
         Box::new(mrb_string_to_sym),
     );
-    mrb_define_cmethod(vm, string_class.clone(), "to_i", Box::new(mrb_string_to_i));
     mrb_define_cmethod(vm, string_class.clone(), "to_f", Box::new(mrb_string_to_f));
     mrb_define_cmethod(
         vm,
@@ -157,6 +156,7 @@ pub(crate) fn initialize_string(vm: &mut VM) {
             Box::new(move |vm, args| substitute(vm, args, name)),
         );
     }
+    mrb_define_cmethod(vm, string_class.clone(), "to_i", Box::new(to_i));
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
@@ -315,13 +315,6 @@ fn mrb_string_to_sym(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
 /// Returns an array of characters.
 /// If UTF-8 flag is true, splits by runes (UTF-8 characters).
 /// If UTF-8 flag is false, splits by bytes.
-fn mrb_string_to_i(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    let trimmed = this.trim();
-    let result = trimmed.parse::<i64>().unwrap_or(0);
-    Ok(RObject::integer_rc(result))
-}
-
 fn mrb_string_to_f(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: String = vm.getself()?.as_ref().try_into()?;
     let trimmed = this.trim();
@@ -1094,4 +1087,67 @@ fn substitute(vm: &mut VM, args: &[Value], method: &str) -> ResultValue {
     } else {
         Ok(string(out, utf8))
     }
+}
+
+fn numeric_prefix(s: &[u8]) -> (bool, &[u8]) {
+    let i = s.iter().position(|b| !ascii_space(*b)).unwrap_or(s.len());
+    match s.get(i) {
+        Some(b'-') => (true, &s[i + 1..]),
+        Some(b'+') => (false, &s[i + 1..]),
+        _ => (false, &s[i..]),
+    }
+}
+
+fn to_i(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 0, 1)?;
+    let bytes = data(&*vm.getself()?)?;
+    let (negative, mut s) = numeric_prefix(&bytes);
+    let mut base = args
+        .first()
+        .map(|v| as_integer(v))
+        .transpose()?
+        .unwrap_or(10);
+    if base != 0 && !(2..=36).contains(&base) {
+        return Err(Error::ArgumentError(format!("invalid radix {base}")));
+    }
+    if s.first() == Some(&b'0') {
+        let detected = match s.get(1).map(u8::to_ascii_lowercase) {
+            Some(b'x') => 16,
+            Some(b'b') => 2,
+            Some(b'd') => 10,
+            Some(b'o') => 8,
+            _ => 0,
+        };
+        if detected != 0 && (base == 0 || base == detected) {
+            base = detected;
+            s = &s[2..];
+        } else if base == 0 {
+            base = 8;
+        }
+    }
+    if base == 0 {
+        base = 10;
+    }
+    let mut number = 0i64;
+    let mut after_digit = false;
+    for &b in s {
+        if b == b'_' && after_digit {
+            after_digit = false;
+            continue;
+        }
+        let Some(digit) = char::from(b).to_digit(base as u32) else {
+            break;
+        };
+        let signed = if negative {
+            -(digit as i64)
+        } else {
+            digit as i64
+        };
+        number = number
+            .checked_mul(base)
+            .and_then(|v| v.checked_add(signed))
+            .ok_or_else(|| Error::RangeError("integer overflow".into()))?;
+        after_digit = true;
+    }
+    Ok(RObject::integer_rc(number).with_assigned_object_id())
 }
