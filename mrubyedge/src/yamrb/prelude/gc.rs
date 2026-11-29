@@ -199,3 +199,51 @@ pub(crate) fn initialize(vm: &mut VM) {
         }),
     );
 }
+
+/// Visit the Ruby-owned object references. Environment and native captures
+/// have separate ownership and are accounted for by the caller.
+fn visit_object(value: &RObject, mut visit: impl FnMut(&Rc<RObject>)) -> Option<()> {
+    value
+        .ivar
+        .try_borrow_mut()
+        .ok()?
+        .values()
+        .for_each(&mut visit);
+    match &value.value {
+        RValue::Array(items) => items.try_borrow_mut().ok()?.iter().for_each(visit),
+        RValue::Hash(hash) => {
+            for (key, element) in hash.try_borrow_mut().ok()?.values() {
+                visit(key);
+                visit(element);
+            }
+        }
+        RValue::Range(start, end, _) => {
+            visit(start);
+            visit(end);
+        }
+        RValue::Proc(proc) => {
+            if let Some(receiver) = &proc.block_self {
+                visit(receiver);
+            }
+        }
+        _ => {}
+    }
+    Some(())
+}
+
+fn reachable(references: &[usize], outgoing: &[Vec<usize>]) -> Vec<bool> {
+    // Each node has exactly one temporary reference owned by this pass.
+    let mut roots: Vec<_> = references
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &count)| (count > 1).then_some(i))
+        .collect();
+    let mut live = vec![false; references.len()];
+    while let Some(i) = roots.pop() {
+        if !std::mem::replace(&mut live[i], true) {
+            roots.extend_from_slice(&outgoing[i]);
+        }
+    }
+
+    live
+}

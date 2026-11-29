@@ -196,6 +196,10 @@ pub struct IvarMap {
 }
 
 impl IvarMap {
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Rc<RObject>> {
+        self.slots.iter().flatten().map(|(_, _, value)| value)
+    }
+
     pub(crate) fn thaw(&mut self) {
         self.frozen = false;
     }
