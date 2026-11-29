@@ -76,7 +76,12 @@ fn mrb_class_new(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error
         }
     };
 
-    let obj = RObject::instance(class).to_refcount_assigned();
+    let obj = if inherits(&class, &vm.get_class_by_name("Exception")) {
+        super::exception::allocate(class)
+    } else {
+        RObject::instance(class)
+    }
+    .to_refcount_assigned();
 
     mrb_funcall(vm, Some(obj.clone()), "initialize", args)?;
 

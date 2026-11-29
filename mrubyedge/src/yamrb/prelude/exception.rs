@@ -1,4 +1,7 @@
-use std::rc::Rc;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use crate::{
     Error,
@@ -40,6 +43,19 @@ pub(crate) fn initialize_exception(vm: &mut VM) {
     for name in ["_Break", "_BlockReturn", "_UnwindJump"] {
         vm.define_standard_class(name);
     }
+    mrb_define_cmethod(vm, exp_class.clone(), "initialize", Box::new(initialize));
+    mrb_define_cmethod(
+        vm,
+        vm.get_class_by_name("NameError"),
+        "name",
+        Box::new(|vm, _| {
+            Ok(get(vm)?
+                .name
+                .borrow()
+                .clone()
+                .unwrap_or_else(RObject::nil_rc))
+        }),
+    );
     mrb_define_cmethod(
         vm,
         exp_class.clone(),
@@ -49,17 +65,9 @@ pub(crate) fn initialize_exception(vm: &mut VM) {
     mrb_define_cmethod(vm, exp_class, "message", Box::new(mrb_exception_message));
 }
 
-pub fn mrb_exception_message(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let exp = vm.getself()?;
-    match &exp.value {
-        RValue::Exception(e) => {
-            let message = e.as_ref().message.borrow().clone();
-            Ok(RObject::string(message).to_refcount_assigned())
-        }
-        _ => Err(Error::RuntimeError(
-            "Exception#message must be called on an Exception".to_string(),
-        )),
-    }
+pub fn mrb_exception_message(vm: &mut VM, _: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let e = get(vm)?;
+    Ok(RObject::string(e.message.borrow().clone()).to_refcount_assigned())
 }
 
 pub fn mrb_exception_backtrace(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -77,4 +85,41 @@ pub fn mrb_exception_backtrace(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<
             "Exception#backtrace must be called on an Exception".to_string(),
         )),
     }
+}
+
+fn get(vm: &mut VM) -> Result<Rc<RException>, Error> {
+    match &vm.getself()?.value {
+        RValue::Exception(e) => Ok(e.clone()),
+        _ => Err(Error::TypeMismatch),
+    }
+}
+
+pub(crate) fn allocate(class: Rc<RClass>) -> RObject {
+    let name = class.full_name();
+    RObject::exception(Rc::new(RException {
+        class,
+        error_type: RefCell::new(Error::TaggedError(name.clone(), name.clone())),
+        message: RefCell::new(name),
+        has_message: Cell::new(false),
+        raised_trace: RefCell::new(None),
+        name: RefCell::new(None),
+        args: RefCell::new(None),
+        backtrace: Vec::new(),
+    }))
+}
+
+fn initialize(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let e = get(vm)?;
+    let name = e.class.full_name();
+    let msg = match args.first() {
+        None => name.clone(),
+        Some(x) if x.is_nil() => name.clone(),
+        Some(x) => String::try_from(x.as_ref())?,
+    };
+    e.error_type.replace(Error::TaggedError(name, msg.clone()));
+    e.has_message.set(args.first().is_some_and(|v| !v.is_nil()));
+    e.message.replace(msg);
+    e.name.replace(args.get(1).cloned());
+    e.args.replace(args.get(2).cloned());
+    vm.getself()
 }
