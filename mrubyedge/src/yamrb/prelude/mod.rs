@@ -6,6 +6,7 @@ use super::vm::VM;
 
 pub mod array;
 pub mod class;
+mod collection;
 pub(crate) mod defined;
 pub mod enumerable;
 pub mod exception;

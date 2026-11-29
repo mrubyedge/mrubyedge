@@ -1,0 +1,47 @@
+use crate::{
+    Error,
+    yamrb::{helpers::mrb_funcall, value::RObject, vm::VM},
+};
+use std::rc::Rc;
+
+pub(super) fn iteration_block(vm: &VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
+    vm.native_block
+        .clone()
+        .ok_or_else(|| Error::TaggedError("LocalJumpError".into(), "no block given".into()))
+}
+
+pub(super) fn equal(
+    vm: &mut VM,
+    left: &Rc<RObject>,
+    right: &Rc<RObject>,
+    method: &str,
+) -> Result<bool, Error> {
+    if left.same_identity(right) {
+        return Ok(true);
+    }
+    Ok(mrb_funcall(vm, Some(left.clone()), method, std::slice::from_ref(right))?.is_truthy())
+}
+
+/// Return None when this operation encounters the same receiver/operand pair
+/// again. Callers choose the recursion result appropriate to inspect, hash or equality.
+pub(super) fn nonrecursive<T>(
+    vm: &mut VM,
+    left: &Rc<RObject>,
+    right: &Rc<RObject>,
+    method: &'static str,
+    work: impl FnOnce(&mut VM) -> Result<T, Error>,
+) -> Result<Option<T>, Error> {
+    let entry = (
+        Rc::as_ptr(left) as usize,
+        Rc::as_ptr(right) as usize,
+        method,
+    );
+    if vm.collection_recursion.contains(&entry) {
+        return Ok(None);
+    }
+    vm.collection_recursion.push(entry);
+    let result = work(vm);
+    vm.collection_recursion.pop();
+    result.map(Some)
+}

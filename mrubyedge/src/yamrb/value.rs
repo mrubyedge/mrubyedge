@@ -43,6 +43,8 @@ pub struct OrderedHash {
     rows: std::collections::BTreeMap<u64, (ValueHasher, HashPair)>,
     next_id: u64,
     pub(crate) version: u64,
+    pub(crate) default: Option<Rc<RObject>>,
+    pub(crate) default_proc: Option<Rc<RObject>>,
 }
 
 impl FromIterator<(ValueHasher, HashPair)> for OrderedHash {
@@ -76,6 +78,12 @@ impl OrderedHash {
     }
     pub fn keys(&self) -> impl Iterator<Item = &ValueHasher> {
         self.iter().map(|(key, _)| key)
+    }
+    pub(crate) fn next_pair(&self, start: u64) -> Option<(u64, HashPair)> {
+        self.rows
+            .range(start..)
+            .next()
+            .map(|(id, (_, pair))| (*id, pair.clone()))
     }
     pub fn insert(&mut self, key: ValueHasher, pair: HashPair) {
         if let Some(id) = self.index.get(&key) {

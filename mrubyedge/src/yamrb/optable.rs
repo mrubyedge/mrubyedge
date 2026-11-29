@@ -965,10 +965,12 @@ fn hash_index_fast(vm: &mut VM, recv: &Rc<RObject>) -> bool {
     match vm.hash_index_fast.get() {
         Some(verdict) => verdict,
         None => {
-            let pristine = vm
-                .resolve_method_cached(&vm.hash_class, "[]")
-                .and_then(|(_, m)| m.func)
-                == vm.hash_index_func.get();
+            let pristine =
+                vm.resolve_method_cached(&vm.hash_class, "[]")
+                    .is_some_and(|(owner, method)| {
+                        owner.method_visibility("[]") == Visibility::Public
+                            && method.func == vm.hash_index_func.get()
+                    });
             vm.hash_index_fast.set(Some(pristine));
             pristine
         }
@@ -984,10 +986,12 @@ fn hash_aset_fast(vm: &mut VM, recv: &Rc<RObject>) -> bool {
     match vm.hash_aset_fast.get() {
         Some(verdict) => verdict,
         None => {
-            let pristine = vm
-                .resolve_method_cached(&vm.hash_class, "[]=")
-                .and_then(|(_, m)| m.func)
-                == vm.hash_aset_func.get();
+            let pristine =
+                vm.resolve_method_cached(&vm.hash_class, "[]=")
+                    .is_some_and(|(owner, method)| {
+                        owner.method_visibility("[]=") == Visibility::Public
+                            && method.func == vm.hash_aset_func.get()
+                    });
             vm.hash_aset_fast.set(Some(pristine));
             pristine
         }
@@ -1000,11 +1004,15 @@ pub(crate) fn op_getidx(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let idx = vm.get_current_regs_cloned(a + 1)?;
     // Pristine Hash#[] on a plain Hash runs inline, as in mruby's GETIDX.
     if hash_index_fast(vm, &recv) && matches!(recv.value, RValue::Hash(_)) {
-        let val = crate::yamrb::prelude::hash::mrb_hash_get_index(recv, idx)
+        let val = crate::yamrb::prelude::hash::lookup(vm, recv, idx)
             .inspect_err(|error| vm.prepare_exception(error, Some("[]")))?;
         vm.hash_fast_hits.set(vm.hash_fast_hits.get() + 1);
         vm.current_regs()[a].replace(val);
         return Ok(());
+    }
+    let class = recv.singleton_or_this_class(vm);
+    if let Some((owner, _)) = vm.resolve_method_cached(&class, "[]") {
+        crate::yamrb::prelude::module::check_visible(vm, &owner, "[]", &recv, true)?;
     }
     let args = vec![idx];
     let val = mrb_funcall(vm, Some(recv), "[]", &args)?;
@@ -1040,10 +1048,15 @@ pub(crate) fn op_setidx(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let val = vm.get_current_regs_cloned(a + 2)?;
     // Same guard as the read side; the native returns the assigned value.
     if hash_aset_fast(vm, &recv) && matches!(recv.value, RValue::Hash(_)) {
-        crate::yamrb::prelude::hash::mrb_hash_set_index(recv, idx, val)
+        let assigned = crate::yamrb::prelude::hash::put(vm, &recv, idx, val)
             .inspect_err(|error| vm.prepare_exception(error, Some("[]=")))?;
+        vm.current_regs()[a] = Some(assigned);
         vm.hash_fast_hits.set(vm.hash_fast_hits.get() + 1);
         return Ok(());
+    }
+    let class = recv.singleton_or_this_class(vm);
+    if let Some((owner, _)) = vm.resolve_method_cached(&class, "[]=") {
+        crate::yamrb::prelude::module::check_visible(vm, &owner, "[]=", &recv, true)?;
     }
     let args = vec![idx, val];
     let result = mrb_funcall(vm, Some(recv), "[]=", &args)?;
@@ -2453,7 +2466,12 @@ fn append_to_string(vm: &mut VM, s1: &RefCell<Vec<u8>>, val2: &Rc<RObject>) -> R
     let s2 = mrb_funcall(vm, Some(val2.clone()), "to_s", &[])?;
     let bytes = match &s2.value {
         RValue::String(s, _) => s.borrow().to_vec(),
-        _ => unreachable!("to_s must return string"),
+        _ => format!(
+            "#<{}:0x{:x}>",
+            val2.get_class(vm).full_name(),
+            val2.object_id.get()
+        )
+        .into_bytes(),
     };
     s1.borrow_mut().extend_from_slice(&bytes);
     Ok(())
@@ -2461,39 +2479,16 @@ fn append_to_string(vm: &mut VM, s1: &RefCell<Vec<u8>>, val2: &Rc<RObject>) -> R
 
 pub(crate) fn op_hash(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
-    let a = a as usize;
-    let b = b as usize;
-    let mut hash = RHashMap::default();
-    for i in 0..b {
-        let key = vm.get_current_regs_cloned(a + i * 2)?;
-        let val = vm.get_current_regs_cloned(a + i * 2 + 1)?;
-        hash.insert(key.as_hash_key()?, (key, val));
-    }
-    let val = RObject::hash(hash);
-    vm.current_regs()[a].replace(Rc::new(val));
+    let hash = RObject::hash(RHashMap::default()).to_refcount_assigned();
+    insert_register_pairs(vm, &hash, a as usize, b as usize)?;
+    vm.current_regs()[a as usize] = Some(hash);
     Ok(())
 }
 
 pub(crate) fn op_hashadd(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
-    let a = a as usize;
-    let b = b as usize;
-
-    let pairs: Vec<(Rc<RObject>, Rc<RObject>)> = (0..b)
-        .map(|i| {
-            let key = vm.take_current_regs(a + i * 2 + 1)?;
-            let val = vm.take_current_regs(a + i * 2 + 2)?;
-            Ok((key, val))
-        })
-        .collect::<Result<_, Error>>()?;
-
-    let hash = vm.get_current_regs_cloned(a)?;
-    let mut inner = hash.hash_borrow_mut()?;
-    for (key, val) in pairs {
-        let hashed = key.as_hash_key()?;
-        inner.insert(hashed, (key, val));
-    }
-    Ok(())
+    let hash = vm.get_current_regs_cloned(a as usize)?;
+    insert_register_pairs(vm, &hash, a as usize + 1, b as usize)
 }
 
 fn insert_register_pairs(
@@ -2511,36 +2506,28 @@ fn insert_register_pairs(
         })
         .collect::<Result<Vec<_>, Error>>()?;
     for (key, value) in pairs {
-        hash.hash_borrow_mut()?
-            .insert(key.as_hash_key()?, (key, value));
+        crate::yamrb::prelude::hash::put(vm, hash, key, value)?;
     }
     Ok(())
 }
 
 pub(crate) fn op_hashcat(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let a = operand.as_b()? as usize;
-    let other = vm.take_current_regs(a + 1)?;
-
-    let hash = vm.get_current_regs_cloned(a)?;
-    match (&hash.value, &other.value) {
-        (RValue::Hash(_), RValue::Hash(other_hash)) => {
-            let mut inner = hash.hash_borrow_mut()?;
-            for (hashed, (key, val)) in other_hash.borrow().iter() {
-                inner.insert(hashed.clone(), (key.clone(), val.clone()));
-            }
-        }
-        (RValue::Nil, RValue::Hash(other_hash)) => {
-            let mut fresh = RHashMap::default();
-            for (hashed, (key, val)) in other_hash.borrow().iter() {
-                fresh.insert(hashed.clone(), (key.clone(), val.clone()));
-            }
-            let val = RObject::hash(fresh);
-            vm.current_regs()[a].replace(val.to_refcount_assigned());
-        }
-        _ => {
-            return Err(Error::TypeMismatch);
-        }
+    let other = vm.get_current_regs_cloned(a + 1)?;
+    let target = vm.get_current_regs_cloned(a)?;
+    let target = if target.is_nil() {
+        RObject::hash(RHashMap::default()).to_refcount_assigned()
+    } else {
+        target
+    };
+    let RValue::Hash(entries) = &other.value else {
+        return Err(Error::TypeMismatch);
+    };
+    let pairs: Vec<_> = entries.borrow().values().cloned().collect();
+    for (key, value) in pairs {
+        crate::yamrb::prelude::hash::put(vm, &target, key, value)?;
     }
+    vm.current_regs()[a] = Some(target);
     Ok(())
 }
 
