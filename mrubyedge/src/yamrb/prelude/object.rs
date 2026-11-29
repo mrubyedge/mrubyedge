@@ -70,7 +70,7 @@ pub(crate) fn initialize_object(vm: &mut VM) {
 }
 
 pub(crate) fn initialize_kernel(vm: &mut VM) {
-    let object_class = vm.define_module("Kernel", None);
+    let kernel = vm.define_module("Kernel", None);
     let methods: &[(&str, NativeMethod)] = &[
         ("inspect", inspect),
         ("`", backtick),
@@ -86,12 +86,26 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
         ("instance_variable_get", ivar_get),
         ("respond_to_missing?", mrb_object_nil_p),
         ("send", object_send),
+        ("===", mrb_object_triple_eq),
+        ("object_id", mrb_object_object_id),
+        ("to_s", mrb_object_to_s),
+        ("nil?", mrb_object_nil_p),
+        ("is_a?", mrb_object_is_a),
+        ("kind_of?", mrb_object_is_a),
+        ("class", mrb_object_class),
+        ("extend", mrb_object_extend),
+        ("respond_to?", mrb_object_respond_to),
+        ("public_send", mrb_object_public_send),
+        ("=~", no_match),
+        ("!~", not_match),
+        ("freeze", freeze),
+        ("frozen?", frozen),
     ];
     for &(name, method) in methods {
-        mrb_define_cmethod(vm, object_class.clone(), name, Box::new(method));
+        mrb_define_cmethod(vm, kernel.clone(), name, Box::new(method));
     }
     let basic = vm.get_class_by_name("BasicObject");
-    let singleton = RObject::class_or_module(object_class.clone(), vm)
+    let singleton = RObject::class_or_module(kernel.clone(), vm)
         .initialize_or_get_singleton_class_for_class(vm);
     let module_functions: &[(&str, NativeMethod)] = &[
         ("raise", mrb_object_raise),
@@ -102,8 +116,8 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
         ("iterator?", mrb_object_block_given),
     ];
     for &(name, f) in module_functions {
-        mrb_define_cmethod(vm, object_class.clone(), name, Box::new(f));
-        object_class
+        mrb_define_cmethod(vm, kernel.clone(), name, Box::new(f));
+        kernel
             .visibility
             .borrow_mut()
             .insert(name.into(), Visibility::Private);
@@ -127,77 +141,22 @@ pub(crate) fn initialize_kernel(vm: &mut VM) {
     vm.object_class
         .mixed_in_modules
         .borrow_mut()
-        .push(object_class.clone());
+        .push(kernel.clone());
+    vm.bump_method_version();
     #[cfg(feature = "wasi")]
     {
-        mrb_define_cmethod(vm, object_class.clone(), "puts", Box::new(mrb_kernel_puts));
-        mrb_define_cmethod(vm, object_class.clone(), "p", Box::new(mrb_kernel_p));
-        mrb_define_cmethod(
-            vm,
-            object_class.clone(),
-            "debug",
-            Box::new(mrb_kernel_debug),
-        );
+        mrb_define_cmethod(vm, kernel.clone(), "puts", Box::new(mrb_kernel_puts));
+        mrb_define_cmethod(vm, kernel.clone(), "p", Box::new(mrb_kernel_p));
+        mrb_define_cmethod(vm, kernel.clone(), "debug", Box::new(mrb_kernel_debug));
     }
 
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "===",
-        Box::new(mrb_object_triple_eq),
-    );
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "object_id",
-        Box::new(mrb_object_object_id),
-    );
-    mrb_define_cmethod(vm, object_class.clone(), "to_s", Box::new(mrb_object_to_s));
-    mrb_define_cmethod(vm, object_class.clone(), "nil?", Box::new(mrb_object_nil_p));
-    mrb_define_cmethod(vm, object_class.clone(), "is_a?", Box::new(mrb_object_is_a));
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "kind_of?",
-        Box::new(mrb_object_is_a),
-    );
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "class",
-        Box::new(mrb_object_class),
-    );
     mrb_define_cmethod_fast(
         vm,
-        object_class.clone(),
+        kernel.clone(),
         "<=>",
         FastOp::NumCmp,
         Box::new(mrb_object_compare),
     );
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "extend",
-        Box::new(mrb_object_extend),
-    );
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "respond_to?",
-        Box::new(mrb_object_respond_to),
-    );
-    mrb_define_cmethod(
-        vm,
-        object_class.clone(),
-        "public_send",
-        Box::new(mrb_object_public_send),
-    );
-
-    mrb_define_cmethod(vm, object_class.clone(), "=~", Box::new(no_match));
-    mrb_define_cmethod(vm, object_class.clone(), "!~", Box::new(not_match));
-
-    mrb_define_cmethod(vm, object_class.clone(), "freeze", Box::new(freeze));
-    mrb_define_cmethod(vm, object_class.clone(), "frozen?", Box::new(frozen));
 }
 
 pub fn mrb_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
