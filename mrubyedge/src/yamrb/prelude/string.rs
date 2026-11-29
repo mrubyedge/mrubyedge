@@ -299,16 +299,6 @@ fn mrb_string_size(vm: &mut VM, _: &[Value]) -> ResultValue {
 }
 
 // Returns self with UTF-8 flag set to false (binary encoding).
-fn mrb_string_chomp(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    let result = this
-        .strip_suffix("\r\n")
-        .or_else(|| this.strip_suffix('\n'))
-        .or_else(|| this.strip_suffix('\r'))
-        .unwrap_or(&this);
-    Ok(Rc::new(RObject::string(result.to_string())))
-}
-
 fn mrb_string_chomp_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
     let s: String = this.as_ref().try_into()?;
@@ -326,60 +316,6 @@ fn mrb_string_chomp_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObjec
     }
 }
 
-fn mrb_string_lstrip(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    Ok(Rc::new(RObject::string(this.trim_start().to_string())))
-}
-
-fn mrb_string_lstrip_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let s: String = this.as_ref().try_into()?;
-    let result = s.trim_start();
-
-    if result.len() != s.len() {
-        *this.string_borrow_mut()? = result.as_bytes().to_vec();
-        Ok(this)
-    } else {
-        Ok(RObject::nil_rc())
-    }
-}
-
-fn mrb_string_rstrip(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    Ok(Rc::new(RObject::string(this.trim_end().to_string())))
-}
-
-fn mrb_string_rstrip_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let s: String = this.as_ref().try_into()?;
-    let result = s.trim_end();
-
-    if result.len() != s.len() {
-        *this.string_borrow_mut()? = result.as_bytes().to_vec();
-        Ok(this)
-    } else {
-        Ok(RObject::nil_rc())
-    }
-}
-
-fn mrb_string_strip(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    Ok(Rc::new(RObject::string(this.trim().to_string())))
-}
-
-fn mrb_string_strip_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let s: String = this.as_ref().try_into()?;
-    let result = s.trim();
-
-    if result.len() != s.len() {
-        *this.string_borrow_mut()? = result.as_bytes().to_vec();
-        Ok(this)
-    } else {
-        Ok(RObject::nil_rc())
-    }
-}
-
 fn mrb_string_to_sym(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: String = vm.getself()?.as_ref().try_into()?;
     Ok(Rc::new(RObject::symbol(RSym::new(this))))
@@ -388,42 +324,6 @@ fn mrb_string_to_sym(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
 /// Returns an array of characters.
 /// If UTF-8 flag is true, splits by runes (UTF-8 characters).
 /// If UTF-8 flag is false, splits by bytes.
-fn mrb_string_upcase(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    Ok(Rc::new(RObject::string(this.to_uppercase())))
-}
-
-fn mrb_string_upcase_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let s: String = this.as_ref().try_into()?;
-    let result = s.to_uppercase();
-
-    if result != s {
-        *this.string_borrow_mut()? = result.as_bytes().to_vec();
-        Ok(this)
-    } else {
-        Ok(RObject::nil_rc())
-    }
-}
-
-fn mrb_string_downcase(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    Ok(Rc::new(RObject::string(this.to_lowercase())))
-}
-
-fn mrb_string_downcase_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let s: String = this.as_ref().try_into()?;
-    let result = s.to_lowercase();
-
-    if result != s {
-        *this.string_borrow_mut()? = result.as_bytes().to_vec();
-        Ok(this)
-    } else {
-        Ok(RObject::nil_rc())
-    }
-}
-
 fn mrb_string_to_i(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: String = vm.getself()?.as_ref().try_into()?;
     let trimmed = this.trim();
