@@ -31,9 +31,10 @@ pub mod regexp;
 
 pub fn prelude(vm: &mut VM) {
     object::initialize_object(vm);
-    exception::initialize_exception(vm);
     module::initialize_module(vm);
     class::initialize_class(vm);
+    object::initialize_kernel(vm);
+    exception::initialize_exception(vm);
     vm.define_standard_class("Numeric");
     integer::initialize_integer(vm);
     nilclass::initialize_nilclass(vm);

@@ -33,6 +33,48 @@ pub(crate) fn initialize_object(vm: &mut VM) {
     vm.builtin_class_table
         .insert("Object", object_class.clone());
 
+    let revision = RObject::string(env!("MRUBY_REVISION").into()).to_refcount_assigned();
+    revision.freeze();
+    object_class
+        .consts
+        .borrow_mut()
+        .insert("MRUBY_REVISION".into(), revision.clone());
+    vm.consts.insert("MRUBY_REVISION".into(), revision);
+    let platform = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    let platform = RObject::string(platform).to_refcount_assigned();
+    platform.freeze();
+    object_class
+        .consts
+        .borrow_mut()
+        .insert("MRUBY_PLATFORM".into(), platform.clone());
+    vm.consts.insert("MRUBY_PLATFORM".into(), platform);
+
+    // define global consts:
+    vm.consts.insert(
+        "RUBY_VERSION".to_string(),
+        Rc::new(RObject::string(crate::yamrb::vm::VERSION.to_string())),
+    );
+    vm.consts.insert(
+        "MRUBY_VERSION".to_string(),
+        Rc::new(RObject::string(crate::yamrb::vm::VERSION.to_string())),
+    );
+    vm.consts.insert(
+        "MRUBY_EDGE_VERSION".to_string(),
+        Rc::new(RObject::string(crate::yamrb::vm::VERSION.to_string())),
+    );
+    vm.consts.insert(
+        "RUBY_ENGINE".to_string(),
+        Rc::new(RObject::string(crate::yamrb::vm::ENGINE.to_string())),
+    );
+    mrb_define_cmethod(vm, object_class.clone(), "wasm?", Box::new(mrb_is_wasm));
+}
+
+pub(crate) fn initialize_kernel(vm: &mut VM) {
+    let object_class = vm.define_module("Kernel", None);
+    vm.object_class
+        .mixed_in_modules
+        .borrow_mut()
+        .push(object_class.clone());
     #[cfg(feature = "wasi")]
     {
         mrb_define_cmethod(vm, object_class.clone(), "puts", Box::new(mrb_kernel_puts));
@@ -160,40 +202,6 @@ pub(crate) fn initialize_object(vm: &mut VM) {
 
     mrb_define_cmethod(vm, object_class.clone(), "freeze", Box::new(freeze));
     mrb_define_cmethod(vm, object_class.clone(), "frozen?", Box::new(frozen));
-    let revision = RObject::string(env!("MRUBY_REVISION").into()).to_refcount_assigned();
-    revision.freeze();
-    object_class
-        .consts
-        .borrow_mut()
-        .insert("MRUBY_REVISION".into(), revision.clone());
-    vm.consts.insert("MRUBY_REVISION".into(), revision);
-    let platform = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
-    let platform = RObject::string(platform).to_refcount_assigned();
-    platform.freeze();
-    object_class
-        .consts
-        .borrow_mut()
-        .insert("MRUBY_PLATFORM".into(), platform.clone());
-    vm.consts.insert("MRUBY_PLATFORM".into(), platform);
-
-    // define global consts:
-    vm.consts.insert(
-        "RUBY_VERSION".to_string(),
-        Rc::new(RObject::string(crate::yamrb::vm::VERSION.to_string())),
-    );
-    vm.consts.insert(
-        "MRUBY_VERSION".to_string(),
-        Rc::new(RObject::string(crate::yamrb::vm::VERSION.to_string())),
-    );
-    vm.consts.insert(
-        "MRUBY_EDGE_VERSION".to_string(),
-        Rc::new(RObject::string(crate::yamrb::vm::VERSION.to_string())),
-    );
-    vm.consts.insert(
-        "RUBY_ENGINE".to_string(),
-        Rc::new(RObject::string(crate::yamrb::vm::ENGINE.to_string())),
-    );
-    mrb_define_cmethod(vm, object_class.clone(), "wasm?", Box::new(mrb_is_wasm));
 }
 
 pub fn mrb_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
