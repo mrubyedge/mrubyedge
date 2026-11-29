@@ -40,6 +40,37 @@ pub(crate) fn initialize_proc(vm: &mut VM) {
             Ok(RObject::boolean_rc(p.is_lambda))
         }),
     );
+    mrb_define_cmethod(vm, proc_class.clone(), "arity", Box::new(mrb_proc_arity));
+    for name in ["==", "eql?"] {
+        mrb_define_cmethod(
+            vm,
+            proc_class.clone(),
+            name,
+            Box::new(|vm, args| {
+                let obj = vm.getself()?;
+                let other = args
+                    .first()
+                    .ok_or_else(|| Error::ArgumentError("expected one argument".into()))?;
+                let (RValue::Proc(a), RValue::Proc(b)) = (&obj.value, &other.value) else {
+                    return Ok(RObject::boolean_rc(false));
+                };
+                Ok(RObject::boolean_rc(proc_id(a) == proc_id(b)))
+            }),
+        );
+    }
+    mrb_define_cmethod(
+        vm,
+        proc_class,
+        "hash",
+        Box::new(|vm, _| {
+            let obj = vm.getself()?;
+            let RValue::Proc(p) = &obj.value else {
+                return Err(Error::TypeMismatch);
+            };
+            let (code, env) = proc_id(p);
+            Ok(RObject::integer_rc((code ^ env.rotate_left(11)) as i64))
+        }),
+    );
 }
 
 fn mrb_proc_new(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -81,5 +112,39 @@ pub fn mrb_proc_call(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
         vm.native_block.clone(),
         0,
         None,
+    )
+}
+
+fn mrb_proc_arity(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let obj = vm.getself()?;
+    let RValue::Proc(p) = &obj.value else {
+        return Err(Error::TypeMismatch);
+    };
+    let Some(first) = p.irep.as_ref().and_then(|ir| ir.code.first()) else {
+        return Ok(RObject::integer_rc(-1));
+    };
+    if !matches!(first.code, crate::rite::insn::OpCode::ENTER) {
+        return Ok(RObject::integer_rc(0));
+    }
+    let spec = EnterArgInfo::from(first.operand.as_w()?);
+    let required = i64::from(spec.m1 + spec.m2);
+    Ok(RObject::integer_rc(
+        if spec.r != 0 || (p.is_lambda && spec.o != 0) {
+            -1 - required
+        } else {
+            required
+        },
+    ))
+}
+
+fn proc_id(p: &RProc) -> (usize, usize) {
+    if let Some(callback) = &p.native_callback {
+        return (0, Rc::as_ptr(&callback.0) as usize);
+    }
+    (
+        p.irep
+            .as_ref()
+            .map_or(p.func.unwrap_or_default(), |ir| ir.__id),
+        p.environ.as_ref().map_or(0, |env| Rc::as_ptr(env) as usize),
     )
 }
