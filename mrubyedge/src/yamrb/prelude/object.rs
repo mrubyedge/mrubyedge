@@ -15,6 +15,18 @@ pub(crate) fn initialize_object(vm: &mut VM) {
     let object_class = vm.object_class.clone();
     let klass = RObject::class(object_class.clone(), vm);
     vm.consts.insert("Object".to_string(), klass);
+    let basic = object_class.super_class.as_ref().unwrap().clone();
+    let wrapper = RObject::class(basic.clone(), vm);
+    vm.builtin_class_table.insert("BasicObject", basic.clone());
+    basic
+        .consts
+        .borrow_mut()
+        .insert("BasicObject".into(), wrapper.clone());
+    object_class
+        .consts
+        .borrow_mut()
+        .insert("BasicObject".into(), wrapper.clone());
+    vm.consts.insert("BasicObject".into(), wrapper);
     vm.builtin_class_table
         .insert("Object", object_class.clone());
 

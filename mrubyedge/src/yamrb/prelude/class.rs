@@ -23,6 +23,20 @@ pub(crate) fn initialize_class(vm: &mut VM) {
     // Create singleton class for Object class
     RObject::class(vm.object_class.clone(), vm).initialize_or_get_singleton_class_for_class(vm);
 
+    mrb_define_cmethod(
+        vm,
+        class_class.clone(),
+        "superclass",
+        Box::new(|vm, _| {
+            let obj = vm.getself()?;
+            let RValue::Class(c) = &obj.value else {
+                return Err(Error::TypeMismatch);
+            };
+            Ok(c.super_class
+                .clone()
+                .map_or_else(RObject::nil_rc, |parent| RObject::class(parent, vm)))
+        }),
+    );
     mrb_define_cmethod(vm, class_class.clone(), "new", Box::new(mrb_class_new));
     mrb_define_cmethod(
         vm,
