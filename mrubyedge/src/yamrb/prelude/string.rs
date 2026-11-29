@@ -38,7 +38,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         "intern",
         Box::new(mrb_string_to_sym),
     );
-    mrb_define_cmethod(vm, string_class.clone(), "to_f", Box::new(mrb_string_to_f));
     mrb_define_cmethod(
         vm,
         string_class.clone(),
@@ -157,6 +156,7 @@ pub(crate) fn initialize_string(vm: &mut VM) {
         );
     }
     mrb_define_cmethod(vm, string_class.clone(), "to_i", Box::new(to_i));
+    mrb_define_cmethod(vm, string_class.clone(), "to_f", Box::new(to_f));
 }
 
 pub fn mrb_string_inspect(vm: &mut VM, _: &[Value]) -> ResultValue {
@@ -315,13 +315,6 @@ fn mrb_string_to_sym(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
 /// Returns an array of characters.
 /// If UTF-8 flag is true, splits by runes (UTF-8 characters).
 /// If UTF-8 flag is false, splits by bytes.
-fn mrb_string_to_f(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    let trimmed = this.trim();
-    let result = trimmed.parse::<f64>().unwrap_or(0.0);
-    Ok(Rc::new(RObject::float(result)))
-}
-
 #[test]
 fn test_mrb_string_size() {
     use crate::yamrb::*;
@@ -1150,4 +1143,48 @@ fn to_i(vm: &mut VM, args: &[Value]) -> ResultValue {
         after_digit = true;
     }
     Ok(RObject::integer_rc(number).with_assigned_object_id())
+}
+
+fn decimal_digits(s: &[u8], cursor: &mut usize, output: &mut String) {
+    while s.get(*cursor).is_some_and(u8::is_ascii_digit) {
+        output.push(char::from(s[*cursor]));
+        *cursor += 1;
+        if s.get(*cursor) == Some(&b'_') && s.get(*cursor + 1).is_some_and(u8::is_ascii_digit) {
+            *cursor += 1;
+        }
+    }
+}
+
+fn to_f(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 0, 0)?;
+    let bytes = data(&*vm.getself()?)?;
+    let (negative, s) = numeric_prefix(&bytes);
+    let mut parsed = String::with_capacity(s.len());
+    let mut cursor = 0;
+    decimal_digits(s, &mut cursor, &mut parsed);
+    if s.get(cursor) == Some(&b'.') {
+        cursor += 1;
+        parsed.push('.');
+        decimal_digits(s, &mut cursor, &mut parsed);
+    }
+    let mantissa = parsed.len();
+    if matches!(s.get(cursor), Some(b'E' | b'e')) {
+        cursor += 1;
+        parsed.push('e');
+        if matches!(s.get(cursor), Some(b'+' | b'-')) {
+            parsed.push(char::from(s[cursor]));
+            cursor += 1;
+        }
+        let start = cursor;
+        decimal_digits(s, &mut cursor, &mut parsed);
+        if start == cursor {
+            parsed.truncate(mantissa);
+        }
+    }
+    let number = parsed.parse::<f64>().unwrap_or(0.0);
+    Ok(super::numeric::float_value(if negative {
+        -number
+    } else {
+        number
+    }))
 }
