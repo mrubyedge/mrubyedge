@@ -1,3 +1,9 @@
+use super::numeric;
+use super::numeric::arg;
+use super::numeric::as_float;
+use super::numeric::as_integer;
+use super::numeric::checked_integer;
+use super::numeric::float_value;
 use std::rc::Rc;
 
 use crate::Error;
@@ -121,7 +127,7 @@ pub fn mrb_float_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObjec
     let this = vm.getself()?;
     match &this.value {
         crate::yamrb::value::RValue::Float(f) => {
-            let s = format!("{}", f);
+            let s = float_text(*f);
             Ok(RObject::string(s).to_refcount_assigned())
         }
         _ => Err(Error::RuntimeError(
@@ -340,4 +346,52 @@ pub fn mrb_float_abs(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
             "Float#abs must be called on a Float".to_string(),
         )),
     }
+}
+
+fn float_to_integer(f: f64) -> Result<Rc<RObject>, Error> {
+    if !f.is_finite() {
+        return Err(Error::TaggedError("FloatDomainError".into(), float_text(f)));
+    }
+    checked_integer((f >= i64::MIN as f64 && f < -(i64::MIN as f64)).then_some(f as i64))
+}
+
+pub(super) fn divmod(left: &RObject, right: &RObject) -> Result<Rc<RObject>, Error> {
+    let a = as_float(left)?;
+    let b = as_float(right)?;
+    let rem = numeric::float_mod(a, b)?;
+    let div = float_to_integer((a / b).floor())?;
+    Ok(RObject::array(vec![div, float_value(rem)]).to_refcount_assigned())
+}
+
+pub(crate) fn float_text(f: f64) -> String {
+    if f.is_nan() {
+        return "NaN".into();
+    }
+    if f.is_infinite() {
+        return if f > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        };
+    }
+    if f == 0.0 {
+        return if f.is_sign_negative() {
+            "-0.0".into()
+        } else {
+            "0.0".into()
+        };
+    }
+    let magnitude = f.abs();
+    if !(1e-4..1e15).contains(&magnitude) {
+        let scientific = format!("{f:e}");
+        let (mantissa, exponent) = scientific.split_once('e').unwrap();
+        let exponent: i32 = exponent.parse().unwrap();
+        return format!(
+            "{}{}e{exponent:+03}",
+            mantissa,
+            if mantissa.contains('.') { "" } else { ".0" }
+        );
+    }
+    let s = f.to_string();
+    if s.contains('.') { s } else { format!("{s}.0") }
 }
