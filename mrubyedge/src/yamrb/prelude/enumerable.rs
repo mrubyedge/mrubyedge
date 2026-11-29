@@ -79,12 +79,6 @@ pub(crate) fn initialize_enumerable(vm: &mut VM) {
     mrb_define_module_cmethod(
         vm,
         enumerable_module.clone(),
-        "count",
-        Box::new(mrb_enumerable_count),
-    );
-    mrb_define_module_cmethod(
-        vm,
-        enumerable_module.clone(),
         "to_a",
         Box::new(mrb_enumerable_to_a),
     );
@@ -99,12 +93,6 @@ pub(crate) fn initialize_enumerable(vm: &mut VM) {
         enumerable_module.clone(),
         "reduce",
         Box::new(mrb_enumerable_reduce),
-    );
-    mrb_define_module_cmethod(
-        vm,
-        enumerable_module.clone(),
-        "sum",
-        Box::new(mrb_enumerable_sum),
     );
 }
 
@@ -475,49 +463,6 @@ fn mrb_enumerable_compact(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObje
 }
 
 // Enumerable#count: Returns the number of elements (with optional condition)
-fn mrb_enumerable_count(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let count = Rc::new(Cell::new(0i64));
-
-    if args.is_empty() {
-        // Count all elements
-        let count_ref = count.clone();
-        let wrapping_block: RFn = Box::new(move |_vm: &mut VM, _args: &[Rc<RObject>]| {
-            count_ref.set(count_ref.get() + 1);
-            Ok(RObject::nil_rc())
-        });
-
-        let this = vm.getself()?;
-        let block = rproc_from_rust_block(vm, wrapping_block)?;
-        mrb_funcall_with_block(vm, Some(this.clone()), "each", &[], Some(block))?;
-        vm.pop_fnblock()?;
-    } else {
-        // Count elements matching the block condition
-        let count_ref = count.clone();
-        let original_block = args.last().cloned().unwrap();
-        let broken: Rc<RefCell<Option<Rc<RObject>>>> = Rc::new(RefCell::new(None));
-        let broken_ref = broken.clone();
-        let wrapping_block: RFn = Box::new(move |vm: &mut VM, args: &[Rc<RObject>]| {
-            let block = original_block.clone();
-            let result = record_and_reraise_break(vm, block, args, &broken_ref)?;
-            if result.is_truthy() {
-                count_ref.set(count_ref.get() + 1);
-            }
-            Ok(result)
-        });
-
-        let this = vm.getself()?;
-        let block = rproc_from_rust_block(vm, wrapping_block)?;
-        mrb_funcall_with_block(vm, Some(this.clone()), "each", &[], Some(block))?;
-        vm.pop_fnblock()?;
-
-        if let Some(v) = broken.borrow_mut().take() {
-            return Ok(v);
-        }
-    }
-
-    Ok(RObject::integer_rc(count.get()))
-}
-
 // Enumerable#uniq: Returns a new array with duplicate values removed
 fn mrb_enumerable_uniq(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;

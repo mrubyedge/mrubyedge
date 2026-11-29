@@ -46,4 +46,23 @@ module Enumerable
     each { |*values| a << values.__svalue unless yield(*values) }
     a
   end
+  def count(*items, &block)
+    raise ArgumentError, "too many arguments" if items.size > 1
+    total = 0
+    if items.empty?
+      each { |*values| total += 1 if !block || yield(*values) }
+    else
+      item = items[0]
+      each do |*values|
+        value = values.__svalue
+        total += 1 if value.equal?(item) || value == item
+      end
+    end
+    total
+  end
+  def sum(initial = 0, &block)
+    result = initial
+    each { |*values| result += block ? yield(*values) : values.__svalue }
+    result
+  end
 end
