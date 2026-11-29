@@ -37,6 +37,9 @@ fn call_block(
     if !is_method {
         let frame = vm.frames.last_mut().unwrap();
         frame.is_lambda = block.is_lambda;
+        if let Some(env) = &block.environ {
+            frame.special = env.special.clone();
+        }
         frame.return_target = block.return_target.unwrap_or(frame.id);
     }
 

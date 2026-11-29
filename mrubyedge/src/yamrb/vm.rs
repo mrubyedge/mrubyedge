@@ -90,6 +90,7 @@ pub(crate) struct ExecutionFrame {
     pub id: usize,
     pub return_target: usize,
     pub is_lambda: bool,
+    pub special: Rc<RefCell<Option<Rc<RObject>>>>,
     caller_upper: Option<Rc<ENV>>,
     caller_n_args: usize,
 }
@@ -274,6 +275,19 @@ impl RFnStack {
 }
 
 impl VM {
+    pub fn set_last_line(&self, value: Rc<RObject>) {
+        if let Some(frame) = self.frames.last() {
+            *frame.special.borrow_mut() = (!value.is_nil()).then_some(value);
+        }
+    }
+
+    pub fn last_line(&self) -> Rc<RObject> {
+        self.frames
+            .last()
+            .and_then(|f| f.special.borrow().clone())
+            .unwrap_or_else(RObject::nil_rc)
+    }
+
     pub(crate) fn native_args<'a>(&self, args: &'a [Rc<RObject>]) -> &'a [Rc<RObject>] {
         if self.native_block.is_some() && !args.is_empty() {
             &args[..args.len() - 1]
@@ -569,6 +583,7 @@ impl VM {
             id,
             return_target: id,
             is_lambda: false,
+            special: Default::default(),
             caller_upper: self.upper.take(),
             caller_n_args: self.current_n_args.get(),
         });
@@ -591,6 +606,8 @@ impl VM {
             return env.clone();
         }
         let env = Rc::new(ENV {
+            special: self.frames.last().unwrap().special.clone(),
+            nlocals: self.current_irep.nlocals,
             __irep_id: self.current_irep.__id,
             upper: self.upper.clone(),
             current_regs_offset: self.current_regs_offset,
@@ -605,18 +622,7 @@ impl VM {
     pub(crate) fn leave_frame(&mut self) {
         let frame = self.frames.pop().expect("active execution frame");
         if let Some(env) = self.cur_env.remove(&frame.id) {
-            let nregs = self.current_irep.nregs;
-            env.capture_no_clone(self.current_regs()[..nregs].to_vec());
-            // Avoid a frame owning a Proc which owns that same environment.
-            if let Some(slots) = env.captured.borrow_mut().as_mut() {
-                for slot in slots {
-                    if matches!(slot.as_ref().map(|v| &v.value), Some(RValue::Proc(p))
-                        if p.environ.as_ref().is_some_and(|e| Rc::ptr_eq(e, &env)))
-                    {
-                        *slot = None;
-                    }
-                }
-            }
+            env.capture_no_clone(self.current_regs()[..env.nlocals].to_vec());
             env.expire();
         }
         self.has_env_ref.remove(&frame.id);
@@ -1343,6 +1349,8 @@ pub struct CALLINFO {
 
 #[derive(Debug, Clone)]
 pub struct ENV {
+    pub special: Rc<RefCell<Option<Rc<RObject>>>>,
+    pub nlocals: usize,
     pub __irep_id: usize,
     pub upper: Option<Rc<ENV>>,
     pub captured: RefCell<Option<Vec<Option<Rc<RObject>>>>>,

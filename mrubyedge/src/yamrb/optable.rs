@@ -675,9 +675,13 @@ pub(crate) fn op_getgv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
     let val = vm.current_irep.syms[b as usize].clone();
     // Ruby reads a global that was never assigned as nil.
-    let val = match vm.globals.get(&val.name) {
-        Some(val) => val.clone(),
-        None => RObject::nil_rc(),
+    let val = if val.name == "$_" {
+        vm.last_line()
+    } else {
+        match vm.globals.get(&val.name) {
+            Some(val) => val.clone(),
+            None => RObject::nil_rc(),
+        }
     };
     vm.current_regs()[a as usize].replace(val);
     Ok(())
@@ -687,7 +691,11 @@ pub(crate) fn op_setgv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
     let val = vm.get_current_regs_cloned(a as usize)?;
     let sym = vm.current_irep.syms[b as usize].clone();
-    vm.globals.insert(sym.name.clone(), val);
+    if sym.name == "$_" {
+        vm.set_last_line(val);
+    } else {
+        vm.globals.insert(sym.name.clone(), val);
+    }
     Ok(())
 }
 
