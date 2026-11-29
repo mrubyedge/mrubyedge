@@ -648,7 +648,7 @@ impl RObject {
     }
 
     pub fn is_main(&self) -> bool {
-        self.object_id.get() == 0
+        matches!(self.tt, RType::Instance) && self.object_id.get() == 0
     }
 
     /// Stores an ivar. `key` may be an already-shared `Rc<str>` (zero copy,

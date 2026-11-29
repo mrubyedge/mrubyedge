@@ -261,40 +261,21 @@ pub fn mrb_object_is_not_equal(_vm: &mut VM, lhs: Rc<RObject>, rhs: Rc<RObject>)
 }
 
 pub fn mrb_object_double_eq(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(args.len(), 1, 1)?;
     let lhs = vm.getself()?;
-    let rhs = args[0].clone();
-    Ok(mrb_object_is_equal(vm, lhs, rhs))
+    Ok(RObject::boolean_rc(lhs.same_identity(&args[0])))
 }
 
-pub fn mrb_object_not_eq(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+pub fn mrb_object_not_eq(vm: &mut VM, args: &[Value]) -> ResultValue {
     let lhs = vm.getself()?;
-    let rhs = args[0].clone();
-    Ok(mrb_object_is_not_equal(vm, lhs, rhs))
+    Ok(RObject::boolean_rc(
+        mrb_funcall(vm, Some(lhs), "==", args)?.is_falsy(),
+    ))
 }
 
-pub fn mrb_object_triple_eq(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+pub fn mrb_object_triple_eq(vm: &mut VM, args: &[Value]) -> ResultValue {
     let lhs = vm.getself()?;
-    let rhs = args[0].clone();
-
-    match (&lhs.value, &rhs.value) {
-        (RValue::Integer(i1), RValue::Integer(i2)) => Ok(RObject::boolean_rc(*i1 == *i2)),
-        (RValue::Float(f1), RValue::Float(f2)) => Ok(RObject::boolean_rc(*f1 == *f2)),
-        (RValue::Symbol(sym1), RValue::Symbol(sym2)) => Ok(RObject::boolean_rc(sym1 == sym2)),
-        (RValue::String(s1, _), RValue::String(s2, _)) => Ok(RObject::boolean_rc(s1 == s2)),
-        (RValue::Class(c1), _) => match &lhs.value {
-            RValue::Class(c2) => Ok(RObject::boolean_rc(c1.sym_id == c2.sym_id)),
-            _ => {
-                let c2 = lhs.get_class(vm);
-                Ok(RObject::boolean_rc(c1.sym_id == c2.sym_id))
-            }
-        },
-        (RValue::Range(_s, _e, _v), _) => {
-            let arg = vec![rhs];
-            mrb_funcall(vm, Some(lhs), "include?", &arg)
-        }
-        // TODO: Implement object id for generic instance
-        _ => Ok(RObject::boolean_rc(false)),
-    }
+    mrb_funcall(vm, Some(lhs), "==", args)
 }
 
 // Object#<=>: Comparison operator (returns -1, 0, or 1)
