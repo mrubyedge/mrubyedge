@@ -28,7 +28,6 @@ type ResultValue = Result<Value, Error>;
 pub(crate) fn initialize_hash(vm: &mut VM) {
     let hash_class = vm.define_standard_class("Hash");
 
-    mrb_define_cmethod(vm, hash_class.clone(), "dup", Box::new(mrb_hash_dup));
     mrb_define_cmethod(
         vm,
         hash_class.clone(),
@@ -37,7 +36,6 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
     );
     mrb_define_cmethod(vm, hash_class.clone(), "key", Box::new(mrb_hash_key));
     mrb_define_cmethod(vm, hash_class.clone(), "keys", Box::new(mrb_hash_keys));
-    mrb_define_cmethod(vm, hash_class.clone(), "each", Box::new(mrb_hash_each));
     mrb_define_cmethod(vm, hash_class.clone(), "size", Box::new(mrb_hash_size));
     mrb_define_cmethod(vm, hash_class.clone(), "length", Box::new(mrb_hash_size));
     mrb_define_cmethod(vm, hash_class.clone(), "count", Box::new(mrb_hash_size));
@@ -82,6 +80,8 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
     mrb_define_cmethod(vm, hash_class.clone(), "clear", Box::new(clear));
     mrb_define_cmethod(vm, hash_class.clone(), "empty?", Box::new(empty));
     mrb_define_cmethod(vm, hash_class.clone(), "shift", Box::new(shift));
+    mrb_define_cmethod(vm, hash_class.clone(), "each", Box::new(each));
+    mrb_define_cmethod(vm, hash_class.clone(), "replace", Box::new(replace));
 }
 
 pub fn mrb_hash_new(_: &mut VM, _: &[Value]) -> ResultValue {
@@ -109,28 +109,6 @@ pub fn mrb_hash_delete(this: Value, key: Value) -> ResultValue {
         .remove(&key.as_hash_key()?)
         .map(|p| p.1)
         .unwrap_or_else(RObject::nil_rc))
-}
-
-fn mrb_hash_each(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let block = &args[0];
-    match &this.value {
-        RValue::Hash(hash) => {
-            let hash = hash.borrow();
-            for (_, (key, value)) in hash.iter() {
-                let args = vec![key.clone(), value.clone()];
-                if let Some(v) = mrb_call_block_breakable(vm, block.clone(), None, &args)? {
-                    return Ok(v);
-                }
-            }
-        }
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#each must be called on a hash".to_string(),
-            ));
-        }
-    };
-    Ok(this.clone())
 }
 
 fn mrb_hash_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -222,19 +200,6 @@ fn mrb_hash_size(vm: &mut VM, args: &[Value]) -> ResultValue {
 
 // Hash#clear: Removes all key-value pairs from the hash (destructive)
 // Hash#dup: Returns a shallow copy of the hash
-fn mrb_hash_dup(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let hash = match &this.value {
-        RValue::Hash(h) => h.borrow().clone(),
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#dup must be called on a hash".to_string(),
-            ));
-        }
-    };
-    Ok(Rc::new(RObject::ordered_hash(hash)))
-}
-
 // Hash#empty?: Returns true if the hash contains no key-value pairs
 // Hash#has_key?: Returns true if the given key is present in the hash
 // Hash#has_value?: Returns true if the given value is present for some key in the hash
@@ -615,4 +580,34 @@ fn shift(vm: &mut VM, args: &[Value]) -> ResultValue {
         .and_then(|key| h.remove(&key))
         .map(pair)
         .unwrap_or_else(RObject::nil_rc))
+}
+
+fn each(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    let h = table(&this)?;
+    let block = super::collection::iteration_block(vm, args)?;
+    let mut cursor = 0;
+    loop {
+        let Some((id, entry)) = h.borrow().next_pair(cursor) else {
+            break;
+        };
+        if let Some(result) = mrb_call_block_breakable(vm, block.clone(), None, &[pair(entry)])? {
+            return Ok(result);
+        }
+        cursor = id + 1;
+    }
+    Ok(this)
+}
+
+fn replace(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 1, 1)?;
+    let this = vm.getself()?;
+    this.check_frozen()?;
+    let source = table(&args[0])?.borrow().clone();
+    let version = table(&this)?.borrow().version;
+    let mut target = this.hash_borrow_mut()?;
+    *target = source;
+    target.version = version.wrapping_add(1);
+    drop(target);
+    Ok(this)
 }
