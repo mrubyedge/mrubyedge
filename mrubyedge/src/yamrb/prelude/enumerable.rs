@@ -197,10 +197,7 @@ fn mrb_enumerable_select(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
 // Enumerable#any?: Returns true if any element matches the condition
 // Enumerable#delete_if: Deletes every element for which block evaluates to true
 fn mrb_enumerable_delete_if(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let original_block = args
-        .last()
-        .cloned()
-        .ok_or_else(|| Error::ArgumentError("block should be specified".to_string()))?;
+    let original_block = super::collection::iteration_block(vm, args)?;
     let results: Rc<RObject> = RObject::array(vec![]).to_refcount_assigned();
     let results_ref = results.clone();
     let broken: Rc<RefCell<Option<Rc<RObject>>>> = Rc::new(RefCell::new(None));
@@ -209,20 +206,16 @@ fn mrb_enumerable_delete_if(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObj
         let block = original_block.clone();
         let result = record_and_reraise_break(vm, block, args, &broken_ref)?;
         if !result.is_truthy() {
-            mrb_funcall(
-                vm,
-                Some(results_ref.clone()),
-                "push",
-                std::slice::from_ref(&args[0]),
-            )?;
+            results_ref
+                .array_borrow_mut()?
+                .push(super::collection::yielded_element(args));
         }
         Ok(result)
     });
 
     let this = vm.getself()?;
-    let block = rproc_from_rust_block(vm, wrapping_block)?;
+    let block = mrb_native_proc(vm, wrapping_block)?;
     mrb_funcall_with_block(vm, Some(this.clone()), "each", &[], Some(block))?;
-    vm.pop_fnblock()?;
 
     if let Some(v) = broken.borrow_mut().take() {
         return Ok(v);
@@ -232,10 +225,7 @@ fn mrb_enumerable_delete_if(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObj
 
 // Enumerable#each_with_index: Calls block with two arguments, the item and its index
 fn mrb_enumerable_each_with_index(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let original_block = args
-        .last()
-        .cloned()
-        .ok_or_else(|| Error::ArgumentError("block should be specified".to_string()))?;
+    let original_block = super::collection::iteration_block(vm, args)?;
     let index = Rc::new(Cell::new(0i64));
     let index_ref = index.clone();
     let broken: Rc<RefCell<Option<Rc<RObject>>>> = Rc::new(RefCell::new(None));
@@ -244,23 +234,15 @@ fn mrb_enumerable_each_with_index(vm: &mut VM, args: &[Rc<RObject>]) -> Result<R
         let block = original_block.clone();
         let idx = index_ref.get();
         let index_obj = RObject::integer_rc(idx);
-        // A multi-arg yield (Hash#each -> key, value) reaches the block as a
-        // single array element.
-        let element = if args.len() == 1 {
-            args[0].clone()
-        } else {
-            Rc::new(RObject::array(args.to_vec()))
-        };
-        let block_args = vec![element, index_obj];
+        let block_args = [super::collection::yielded_element(args), index_obj];
         let result = record_and_reraise_break(vm, block, &block_args, &broken_ref)?;
         index_ref.set(idx + 1);
         Ok(result)
     });
 
     let this = vm.getself()?;
-    let block = rproc_from_rust_block(vm, wrapping_block)?;
+    let block = mrb_native_proc(vm, wrapping_block)?;
     mrb_funcall_with_block(vm, Some(this.clone()), "each", &[], Some(block))?;
-    vm.pop_fnblock()?;
 
     if let Some(v) = broken.borrow_mut().take() {
         return Ok(v);
@@ -269,27 +251,16 @@ fn mrb_enumerable_each_with_index(vm: &mut VM, args: &[Rc<RObject>]) -> Result<R
 }
 
 // Enumerable#sort: Returns an array with sorted elements
-fn mrb_enumerable_sort(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+fn mrb_enumerable_sort(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    super::module::arity(vm.native_args(args).len(), 0, 0)?;
     let this = vm.getself()?;
+    let block = vm.native_block.clone();
     let array = mrb_funcall(vm, Some(this), "to_a", &[])?;
-    let mut collected: Vec<Rc<RObject>> = array.as_ref().try_into()?;
-
-    collected.sort_by(|a, b| {
-        let args = vec![b.clone()];
-        let cmp_result = mrb_funcall(vm, Some(a.clone()), "<=>", &args);
-        match cmp_result {
-            Ok(cmp_obj) => {
-                let cmp_val: Result<i64, _> = cmp_obj.as_ref().try_into();
-                match cmp_val {
-                    Ok(v) => v.cmp(&0),
-                    Err(_) => std::cmp::Ordering::Equal,
-                }
-            }
-            Err(_) => std::cmp::Ordering::Equal,
-        }
-    });
-
-    Ok(RObject::array(collected).to_refcount_assigned())
+    let mut items: Vec<Rc<RObject>> = array.as_ref().try_into()?;
+    sort_with(&mut items, |a, b| {
+        super::collection::compare(vm, a, b, block.as_ref())
+    })?;
+    Ok(RObject::array(items).to_refcount_assigned())
 }
 
 // Enumerable#sort_by: Returns an array with elements sorted by the block's return value
@@ -478,3 +449,29 @@ fn mrb_enumerable_uniq(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>
 
 // Enumerable#reduce: Combines all elements by applying a binary operation
 // Enumerable#sum: Returns the sum of all elements
+
+fn sort_with<T: Clone>(
+    items: &mut Vec<T>,
+    mut compare: impl FnMut(&T, &T) -> Result<std::cmp::Ordering, Error>,
+) -> Result<(), Error> {
+    let mut scratch = items.clone();
+    let mut width = 1;
+    while width < items.len() {
+        for (input, output) in items.chunks(width * 2).zip(scratch.chunks_mut(width * 2)) {
+            let (left, right) = input.split_at(width.min(input.len()));
+            let (mut i, mut j) = (0, 0);
+            for slot in output {
+                if j == right.len() || i < left.len() && !compare(&left[i], &right[j])?.is_gt() {
+                    *slot = left[i].clone();
+                    i += 1;
+                } else {
+                    *slot = right[j].clone();
+                    j += 1;
+                }
+            }
+        }
+        std::mem::swap(items, &mut scratch);
+        width *= 2;
+    }
+    Ok(())
+}
