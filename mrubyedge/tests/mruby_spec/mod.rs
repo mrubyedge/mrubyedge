@@ -8,6 +8,7 @@ use std::io::Write;
 use std::rc::Rc;
 
 mod events;
+mod fixtures;
 mod pattern;
 
 // Isolate VM panics, stack overflows, and nonterminating upstream cases.
@@ -114,6 +115,7 @@ fn execute(file: &str) {
 }
 
 fn install(vm: &mut VM) {
+    fixtures::install(vm);
     events::install(vm);
     mrb_define_cmethod(
         vm,
