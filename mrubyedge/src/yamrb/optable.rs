@@ -2221,29 +2221,6 @@ pub(crate) fn op_blkpush(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 
 /// Compares non-numeric operands by dispatching `<=>`, mirroring the `/`
 /// fallback in op_div.
-fn compare_via_spaceship(
-    vm: &mut VM,
-    val1: Rc<RObject>,
-    val2: Rc<RObject>,
-    op: &str,
-) -> Result<Rc<RObject>, Error> {
-    let r = mrb_funcall(vm, Some(val1), "<=>", std::slice::from_ref(&val2))?;
-    match r.value {
-        RValue::Nil => Err(Error::ArgumentError("comparison failed".into())),
-        _ => {
-            let ord = i64::try_from(r.as_ref())
-                .map_err(|_| Error::ArgumentError("bad <=> result".into()))?;
-            let hit = match op {
-                "<" => ord < 0,
-                "<=" => ord <= 0,
-                ">" => ord > 0,
-                _ => ord >= 0,
-            };
-            Ok(RObject::boolean_rc(hit))
-        }
-    }
-}
-
 pub(crate) fn op_array(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
     do_op_array(vm, a as usize, a as usize, b as usize)
