@@ -273,6 +273,13 @@ impl RFnStack {
 }
 
 impl VM {
+    pub(crate) fn initialize_locals(&mut self, supplied: usize) {
+        let nlocals = self.current_irep.nlocals;
+        if supplied < nlocals {
+            self.current_regs()[supplied..nlocals].fill(Some(RObject::nil_rc()));
+        }
+    }
+
     /// Builds a VM from a parsed Rite chunk, consuming the bytecode and
     /// preparing the VM so it can be executed via [`VM::run`].
     pub fn open(rite: &mut Rite) -> VM {
@@ -847,15 +854,17 @@ impl VM {
     }
 
     pub(crate) fn get_current_regs_cloned(&mut self, i: usize) -> Result<Rc<RObject>, Error> {
-        self.current_regs()[i]
-            .clone()
-            .ok_or_else(|| Error::internal(format!("register {} is not assigned", i)))
+        self.current_regs()
+            .get(i)
+            .map(|slot| slot.clone().unwrap_or_else(RObject::nil_rc))
+            .ok_or_else(|| Error::internal(format!("invalid register {i}")))
     }
 
     pub(crate) fn take_current_regs(&mut self, i: usize) -> Result<Rc<RObject>, Error> {
-        self.current_regs()[i]
-            .take()
-            .ok_or_else(|| Error::internal(format!("register {} is not assigned", i)))
+        self.current_regs()
+            .get_mut(i)
+            .map(|slot| slot.take().unwrap_or_else(RObject::nil_rc))
+            .ok_or_else(|| Error::internal(format!("invalid register {i}")))
     }
 
     /// Returns the current `self` object from register 0, or an error if it has

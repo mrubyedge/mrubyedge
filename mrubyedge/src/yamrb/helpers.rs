@@ -51,23 +51,23 @@ fn call_block(
         vm.suspended_callinfos.push(ci.clone());
     }
 
-    // Since call_block does not move the registers offset,
-    // keep the state before the call.
-    let prev_self = vm.current_regs()[0].replace(recv);
-
-    let mut prev_args = vec![];
-    for (i, arg) in args.iter().enumerate() {
-        let old = vm.current_regs()[i + 1].replace(arg.clone());
-        prev_args.push(old);
+    // Native-to-Ruby calls have no bytecode send register to reuse. Place
+    // the callee after the caller's live window so nested calls and open
+    // closures always see their own locals.
+    vm.current_regs_offset += vm.current_irep.nregs.max(2);
+    let window = irep.nregs.max(args.len() + 2);
+    vm.ensure_registers(window);
+    let regs = &mut vm.regs[vm.current_regs_offset..][..window];
+    regs.fill(None);
+    regs[0] = Some(recv);
+    for (slot, arg) in regs[1..].iter_mut().zip(args) {
+        *slot = Some(arg.clone());
     }
-
-    // Keep the block separate from positional arguments, including when it
-    // is absent, and restore the caller's register after the call.
-    let prev_block = vm.current_regs()[args.len() + 1]
-        .replace(passed_block.unwrap_or_else(|| Rc::new(RObject::nil())));
+    regs[args.len() + 1] = Some(passed_block.unwrap_or_else(RObject::nil_rc));
 
     vm.pc.set(0);
     vm.current_irep = irep;
+    vm.initialize_locals(args.len() + 2);
     // The callee's environ becomes the active upper env, but the caller's must
     // be restored on return. Deriving the restore from the callee's environ
     // chain used to clobber `vm.upper` to `None` after native->Ruby calls,
@@ -88,20 +88,7 @@ fn call_block(
         vm.suspended_callinfos.pop();
     }
 
-    if let Some(prev) = prev_self {
-        vm.current_regs()[0].replace(prev);
-    } else {
-        vm.current_regs()[0].take();
-    }
-    for (i, prev_arg) in prev_args.into_iter().enumerate() {
-        if let Some(prev) = prev_arg {
-            vm.current_regs()[i + 1].replace(prev);
-        } else {
-            vm.current_regs()[i + 1].take();
-        }
-    }
-
-    vm.current_regs()[args.len() + 1] = prev_block;
+    vm.regs[vm.current_regs_offset..][..window].fill(None);
     vm.current_n_args.set(prev_n_args);
 
     if let Some(ci) = old_callinfo {
