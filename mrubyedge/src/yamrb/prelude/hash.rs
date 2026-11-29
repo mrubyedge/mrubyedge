@@ -118,6 +118,13 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
     mrb_define_cmethod(vm, hash_class.clone(), "inspect", Box::new(inspect));
     mrb_define_cmethod(vm, hash_class.clone(), "to_s", Box::new(inspect));
     mrb_define_cmethod(vm, hash_class.clone(), "hash", Box::new(hash_code));
+    mrb_define_cmethod(
+        vm,
+        hash_class.clone(),
+        "__pat_values",
+        Box::new(pattern_values),
+    );
+    mrb_define_cmethod(vm, hash_class.clone(), "__except", Box::new(except));
 }
 
 pub fn mrb_hash_new(_: &mut VM, _: &[Value]) -> ResultValue {
@@ -669,4 +676,57 @@ fn hash_code(vm: &mut VM, args: &[Value]) -> ResultValue {
         Ok(code)
     })?;
     Ok(RObject::integer_rc(result.unwrap_or(0)))
+}
+
+fn pattern_values(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 1, 1)?;
+    let this = vm.getself()?;
+    let h = table(&this)?;
+    let RValue::Array(keys) = &args[0].value else {
+        return Err(Error::TypeMismatch);
+    };
+    let count = keys.borrow().len();
+    let mut values = Vec::with_capacity(count);
+    for i in 0..count {
+        let Some(key) = keys.borrow().get(i).cloned() else {
+            break;
+        };
+        let id = key_for(vm, h, &key)?;
+        let Some((_, value)) = h.borrow().get(&id).cloned() else {
+            return Ok(RObject::boolean_rc(false));
+        };
+        values.push(value);
+    }
+    Ok(RObject::array(values).to_refcount_assigned())
+}
+
+fn except(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(args.len(), 1, 1)?;
+    let this = vm.getself()?;
+    let h = table(&this)?;
+    let RValue::Array(keys) = &args[0].value else {
+        return Err(Error::TypeMismatch);
+    };
+    let count = keys.borrow().len();
+    let entries: Vec<_> = h.borrow().values().cloned().collect();
+    let result = RObject::hash(RHashMap::default()).to_refcount_assigned();
+    for (k, v) in entries {
+        let version = h.borrow().version;
+        let mut keep = true;
+        for i in 0..count {
+            let Some(excluded) = keys.borrow().get(i).cloned() else {
+                break;
+            };
+            let same = equal(vm, &k, &excluded, "==")?;
+            unchanged(h, version)?;
+            if same {
+                keep = false;
+                break;
+            }
+        }
+        if keep {
+            put(vm, &result, k, v)?;
+        }
+    }
+    Ok(result)
 }
