@@ -171,35 +171,42 @@ pub fn mrb_range_is_include(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObj
 
 pub fn mrb_range_each(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
-    let block = &args[0];
-    match &this.value {
-        RValue::Range(start, end, exclusive) => match (&start.value, &end.value) {
-            (RValue::Integer(start), RValue::Integer(end)) => {
-                let start = *start;
-                let mut end = *end;
-                if *exclusive {
-                    end -= 1;
-                }
-                for i in start..=end {
-                    let args = vec![RObject::integer_rc(i)];
-                    if let Some(v) = mrb_call_block_breakable(vm, block.clone(), None, &args)? {
-                        return Ok(v);
-                    }
-                }
+    let RValue::Range(beg, end, excl) = &this.value else {
+        return Err(Error::TypeMismatch);
+    };
+    let block = super::collection::iteration_block(vm, args)?;
+    let mut item = beg.clone();
+    loop {
+        if !end.is_nil() {
+            let sign = mrb_funcall(vm, Some(item.clone()), "<=>", std::slice::from_ref(end))?;
+            let RValue::Integer(n) = sign.value else {
+                return Err(Error::TypeMismatch);
+            };
+            if n > 0 || n == 0 && *excl {
+                break;
             }
-            _ => {
-                return Err(Error::RuntimeError(
-                    "Range#each must be called on a integer Range with block (for now)".to_string(),
-                ));
+            if let Some(v) =
+                mrb_call_block_breakable(vm, block.clone(), None, std::slice::from_ref(&item))?
+            {
+                return Ok(v);
             }
-        },
-        _ => {
-            return Err(Error::RuntimeError(
-                "Range#each must be called on a Range".to_string(),
-            ));
+            if n == 0 {
+                break;
+            }
+        } else if let Some(v) =
+            mrb_call_block_breakable(vm, block.clone(), None, std::slice::from_ref(&item))?
+        {
+            return Ok(v);
+        }
+        item = match item.value {
+            RValue::Integer(n) => RObject::integer_rc(
+                n.checked_add(1)
+                    .ok_or_else(|| Error::RangeError("integer overflow".into()))?,
+            ),
+            _ => mrb_funcall(vm, Some(item), "succ", &[])?,
         }
     }
-    Ok(this.clone())
+    Ok(this)
 }
 
 pub(crate) fn make_range(
