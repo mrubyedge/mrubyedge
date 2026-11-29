@@ -16,8 +16,6 @@ use crate::{
 pub(crate) fn initialize_array(vm: &mut VM) {
     let array_class = vm.define_standard_class("Array");
 
-    mrb_define_class_cmethod(vm, array_class.clone(), "new", Box::new(mrb_array_new));
-
     mrb_define_cmethod(vm, array_class.clone(), "+", Box::new(mrb_array_add));
     mrb_define_cmethod(
         vm,
@@ -142,6 +140,32 @@ pub(crate) fn initialize_array(vm: &mut VM) {
             Box::new(move |vm, args| array_compare(vm, args, name)),
         );
     }
+    mrb_define_class_cmethod(
+        vm,
+        array_class.clone(),
+        "[]",
+        Box::new(|vm, args| {
+            let recv = vm.getself()?;
+            let RValue::Class(class) = &recv.value else {
+                return Err(Error::TypeMismatch);
+            };
+            Ok(RObject::array(vm.native_args(args).to_vec())
+                .with_class(class.clone())
+                .to_refcount_assigned())
+        }),
+    );
+    mrb_define_cmethod(
+        vm,
+        array_class.clone(),
+        "initialize",
+        Box::new(|vm, args| {
+            let recv = vm.getself()?;
+            recv.check_frozen()?;
+            let new = mrb_array_new(vm, args)?;
+            *recv.array_borrow_mut()? = new.as_ref().try_into()?;
+            Ok(recv)
+        }),
+    );
 }
 
 pub fn mrb_array_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -163,25 +187,25 @@ pub fn mrb_array_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObjec
 }
 
 pub fn mrb_array_new(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    // Honor the block form `Array.new(size) { |i| }` (the block rides as the
-    // trailing argument) and the default-value form `Array.new(size, obj)`,
-    // matching CRuby. Previously the block was ignored and the array was
-    // always filled with nil.
-    let block = match args.last().map(|a| &a.value) {
-        Some(RValue::Proc(_)) => args.last().cloned(),
-        _ => None,
-    };
-    let positional: &[Rc<RObject>] = if block.is_some() {
-        &args[..args.len() - 1]
-    } else {
-        args
-    };
+    let block = vm.native_block.clone();
+    let positional = vm.native_args(args);
+    if positional.len() > 2 {
+        return Err(Error::ArgumentError("expected 0..2 arguments".into()));
+    }
+    if let [arg] = positional
+        && let RValue::Array(items) = &arg.value
+    {
+        return Ok(RObject::array(items.borrow().clone()).to_refcount_assigned());
+    }
     let mut array = Vec::new();
     if let Some(size) = positional.first() {
-        let n: i64 = size.as_ref().try_into()?;
+        let n = index_number(size)?;
         if n < 0 {
             return Err(Error::ArgumentError("negative array size".to_string()));
         }
+        array
+            .try_reserve(n as usize)
+            .map_err(|_| Error::RangeError("array size too big".into()))?;
         for i in 0..n {
             let elem = match &block {
                 Some(b) => {
@@ -193,7 +217,7 @@ pub fn mrb_array_new(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
             array.push(elem);
         }
     }
-    Ok(Rc::new(RObject::array(array)))
+    Ok(RObject::array(array).to_refcount_assigned())
 }
 
 fn mrb_array_push_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -837,4 +861,13 @@ fn array_compare(
         })?
         .unwrap_or_else(tie),
     )
+}
+
+fn index_number(value: &Rc<RObject>) -> Result<i64, Error> {
+    match value.value {
+        RValue::Integer(n) => Ok(n),
+        RValue::Float(n) if n >= i64::MIN as f64 && n < -(i64::MIN as f64) => Ok(n as i64),
+        RValue::Float(_) => Err(Error::RangeError("float out of range".into())),
+        _ => Err(Error::TypeMismatch),
+    }
 }
