@@ -94,9 +94,34 @@ impl Heap {
         }
     }
 
-    fn collect(&self, _full: bool) {
+    fn collect(&self, full: bool) {
         let mut weak = self.objects.borrow_mut();
         weak.retain(|object| object.strong_count() > 0);
+        let generation = self.cycles.get();
+        self.cycles.set(generation.wrapping_add(1));
+        // Refcount sweeps of young objects are cheap; periodically trace all
+        // survivors for cycles. GC.start always traces the whole heap.
+        if full || !self.generational.get() || generation.is_multiple_of(8) {
+            let budget = if full || self.step_limit.get() == 0 {
+                weak.len()
+            } else {
+                (self.step_limit.get() as usize)
+                    .saturating_mul(self.step_ratio.get() as usize)
+                    .div_ceil(100)
+                    .min(weak.len())
+            };
+            let values: Vec<_> = weak.iter().take(budget).filter_map(Weak::upgrade).collect();
+            if budget < weak.len() {
+                weak.rotate_left(budget);
+            }
+            // Dropping a captured host value may run its destructor. Release the
+            // registry borrow before clearing unreachable Ruby containers.
+            drop(weak);
+            let _ = trace_cycles(&values);
+            drop(values);
+            weak = self.objects.borrow_mut();
+            weak.retain(|object| object.strong_count() > 0);
+        }
         self.bytes.set(0);
         self.allocations.set(0);
         self.next_collection.set(
@@ -246,4 +271,39 @@ fn reachable(references: &[usize], outgoing: &[Vec<usize>]) -> Vec<bool> {
     }
 
     live
+}
+
+fn trace_cycles(values: &[Rc<RObject>]) -> Option<()> {
+    let indices: RHashMap<_, _> = values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| (Rc::as_ptr(value), i))
+        .collect();
+    let mut references: Vec<_> = values.iter().map(Rc::strong_count).collect();
+    let mut outgoing = vec![Vec::new(); references.len()];
+    let mut edge = |from: usize, to: usize| {
+        outgoing[from].push(to);
+        references[to] -= 1;
+    };
+
+    for (i, value) in values.iter().enumerate() {
+        visit_object(value, |child| {
+            if let Some(&j) = indices.get(&Rc::as_ptr(child)) {
+                edge(i, j);
+            }
+        })?;
+    }
+    let live = reachable(&references, &outgoing);
+    for (i, value) in values.iter().enumerate() {
+        if live[i] {
+            continue;
+        }
+        value.ivar.replace(IvarMap::default());
+        match &value.value {
+            RValue::Array(items) => items.borrow_mut().clear(),
+            RValue::Hash(hash) => hash.borrow_mut().clear(),
+            _ => {}
+        }
+    }
+    Some(())
 }
