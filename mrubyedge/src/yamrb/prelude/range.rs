@@ -1,3 +1,6 @@
+use super::collection::equal;
+use crate::yamrb::helpers::mrb_define_class_cmethod;
+use crate::yamrb::helpers::mrb_funcall;
 use std::rc::Rc;
 
 use crate::{
@@ -23,6 +26,16 @@ pub(crate) fn initialize_range(vm: &mut VM) {
 
     let enumerable_module = vm.get_module_by_name("Enumerable");
     mrb_include_module(&range_class, enumerable_module).expect("failed to include Enumerable");
+    mrb_define_class_cmethod(
+        vm,
+        range_class.clone(),
+        "new",
+        Box::new(|vm, args| match vm.native_args(args) {
+            [beg, end] => make_range(vm, beg.clone(), end.clone(), false),
+            [beg, end, exc] => make_range(vm, beg.clone(), end.clone(), exc.is_truthy()),
+            _ => Err(Error::ArgumentError("expected 2..3 arguments".into())),
+        }),
+    );
 }
 
 pub fn mrb_range_is_include(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -86,4 +99,23 @@ pub fn mrb_range_each(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
         }
     }
     Ok(this.clone())
+}
+
+pub(crate) fn make_range(
+    vm: &mut VM,
+    a: Rc<RObject>,
+    b: Rc<RObject>,
+    exc: bool,
+) -> Result<Rc<RObject>, Error> {
+    if !(a.is_nil()
+        || b.is_nil()
+        || matches!(
+            (&a.value, &b.value),
+            (RValue::Integer(_), RValue::Integer(_))
+        ))
+        && mrb_funcall(vm, Some(a.clone()), "<=>", std::slice::from_ref(&b))?.is_nil()
+    {
+        return Err(Error::ArgumentError("bad value for range".into()));
+    }
+    Ok(RObject::range(a, b, exc).to_refcount_assigned())
 }

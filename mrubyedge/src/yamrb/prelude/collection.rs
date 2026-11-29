@@ -57,3 +57,35 @@ pub(super) fn nonrecursive<T>(
     vm.collection_recursion.pop();
     result.map(Some)
 }
+
+pub(super) fn compare(
+    vm: &mut VM,
+    left: &Rc<RObject>,
+    right: &Rc<RObject>,
+    block: Option<&Rc<RObject>>,
+) -> Result<Ordering, Error> {
+    let sign = if let Some(block) = block {
+        mrb_call_block(vm, block.clone(), None, &[left.clone(), right.clone()], 0)?
+    } else {
+        mrb_funcall(vm, Some(left.clone()), "<=>", std::slice::from_ref(right))?
+    };
+    match &sign.value {
+        RValue::Nil => Err(Error::ArgumentError(format!(
+            "comparison of {} with {} failed",
+            left.get_class(vm).full_name(),
+            right.get_class(vm).full_name()
+        ))),
+        RValue::Integer(n) => Ok(n.cmp(&0)),
+        RValue::Float(f) => Ok(f.partial_cmp(&0.0).unwrap_or(Ordering::Equal)),
+        _ => {
+            let zero = [RObject::integer_rc(0)];
+            if mrb_funcall(vm, Some(sign.clone()), ">", &zero)?.is_truthy() {
+                Ok(Ordering::Greater)
+            } else if mrb_funcall(vm, Some(sign), "<", &zero)?.is_truthy() {
+                Ok(Ordering::Less)
+            } else {
+                Ok(Ordering::Equal)
+            }
+        }
+    }
+}
