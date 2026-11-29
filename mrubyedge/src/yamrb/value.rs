@@ -1133,9 +1133,20 @@ impl PartialEq for RObject {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Visibility {
+    #[default]
+    Public,
+    Protected,
+    Private,
+    ModuleFunction,
+}
+
 /// Ruby module with methods, constants, and mixin relationships.
 #[derive(Debug, Clone)]
 pub struct RModule {
+    pub(crate) undefined: RefCell<RHashSet<String>>,
+    pub(crate) visibility: RefCell<RHashMap<String, Visibility>>,
     pub(crate) assigned_name: RefCell<Option<String>>,
     pub sym_id: RSym,
     pub procs: RefCell<RHashMap<String, RProc>>,
@@ -1150,6 +1161,38 @@ pub struct RModule {
 }
 
 impl RModule {
+    pub fn mark_unimplemented(&self, name: &str) {
+        if let Some(method) = self.procs.borrow_mut().get_mut(name) {
+            method.unimplemented = true;
+        }
+    }
+
+    pub fn method_visibility(&self, name: &str) -> Visibility {
+        self.visibility
+            .borrow()
+            .get(name)
+            .copied()
+            .unwrap_or(match name {
+                "initialize" | "initialize_copy" | "method_missing" | "respond_to_missing?" => {
+                    Visibility::Private
+                }
+                _ => Visibility::Public,
+            })
+    }
+
+    pub(crate) fn lookup(
+        self: &Rc<Self>,
+        name: &str,
+        inherit: bool,
+    ) -> Option<(Rc<RModule>, RProc)> {
+        let chain = if inherit {
+            self.chain()
+        } else {
+            vec![self.clone()]
+        };
+        lookup_in(chain, name)
+    }
+
     pub fn new(name: &str) -> Self {
         let name = name.to_string();
         RModule {
@@ -1157,6 +1200,8 @@ impl RModule {
             procs: RefCell::new(RHashMap::default()),
             consts: RefCell::new(RHashMap::default()),
             assigned_name: Default::default(),
+            visibility: Default::default(),
+            undefined: Default::default(),
             mixed_in_modules: RefCell::new(Vec::new()),
             parent: RefCell::new(None),
             singleton_class: RefCell::new(None),
@@ -1390,12 +1435,7 @@ pub(crate) fn build_module_lookup_chain(module: &Rc<RModule>) -> Vec<Rc<RModule>
 }
 
 pub(crate) fn resolve_method(self_class: &Rc<RClass>, name: &str) -> Option<(Rc<RModule>, RProc)> {
-    for module in build_lookup_chain(self_class) {
-        if let Some(proc) = module.procs.borrow().get(name) {
-            return Some((module.clone(), proc.clone()));
-        }
-    }
-    None
+    lookup_in(build_lookup_chain(self_class), name)
 }
 
 pub(crate) fn resolve_next_method(
@@ -1403,19 +1443,10 @@ pub(crate) fn resolve_next_method(
     name: &str,
     current_owner: &Rc<RModule>,
 ) -> Option<(Rc<RModule>, RProc)> {
-    let mut passed = false;
-    for module in build_lookup_chain(self_class) {
-        if !passed {
-            if Rc::ptr_eq(&module, current_owner) {
-                passed = true;
-            }
-            continue;
-        }
-        if let Some(proc) = module.procs.borrow().get(name) {
-            return Some((module.clone(), proc.clone()));
-        }
-    }
-    None
+    let chain = build_lookup_chain(self_class);
+    let mut chain = chain.into_iter();
+    chain.find(|m| Rc::ptr_eq(m, current_owner))?;
+    lookup_in(chain, name)
 }
 
 // Provide convenient accessors to module fields
@@ -1473,6 +1504,7 @@ pub enum FastOp {
 /// Ruby procedure (so-called `Proc`) representation (Ruby-defined or native function pointer).
 #[derive(Debug, Clone, Default)]
 pub struct RProc {
+    pub unimplemented: bool,
     /// Lambda returns (and breaks) terminate its own invocation.
     pub is_lambda: bool,
     /// Defining invocation for a block return; None for methods/lambdas.
@@ -1585,4 +1617,20 @@ impl RException {
             },
         }
     }
+}
+
+fn lookup_in(
+    chain: impl IntoIterator<Item = Rc<RModule>>,
+    name: &str,
+) -> Option<(Rc<RModule>, RProc)> {
+    for m in chain {
+        if m.undefined.borrow().contains(name) {
+            return None;
+        }
+        let method = m.procs.borrow().get(name).cloned();
+        if let Some(p) = method {
+            return Some((m, p));
+        }
+    }
+    None
 }

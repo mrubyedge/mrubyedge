@@ -393,6 +393,8 @@ pub fn mrb_define_cmethod_fast(
 /// * `method` - The Ruby proc to bind as a method
 pub fn mrb_define_method(vm: &mut VM, klass: impl AsModule, name: &str, method: RProc) {
     let module = klass.as_module();
+    module.undefined.borrow_mut().remove(name);
+    module.visibility.borrow_mut().remove(name);
     module.procs.borrow_mut().insert(name.to_owned(), method);
     vm.bump_method_version();
 }

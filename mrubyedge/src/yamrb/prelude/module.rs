@@ -118,11 +118,17 @@ fn mrb_module_ancestors(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject
 
 fn method_defined(vm: &mut VM, args: &[Value]) -> ResultValue {
     arity(args.len(), 1, 2)?;
-    let module = vm.getself()?.namespace()?;
     let name = args[0].intern()?.name;
+    let recv = vm.getself()?.namespace()?;
     let inherit = args.get(1).is_none_or(|v| v.is_truthy());
-    let modules = if inherit { module.chain() } else { vec![module] };
-    Ok(RObject::boolean_rc(modules.iter().any(|m| m.procs.borrow().contains_key(&name))))
+    let found = recv.lookup(&name, inherit).is_some_and(|(owner, method)| {
+        !method.unimplemented
+            && matches!(
+                owner.method_visibility(&name),
+                Visibility::Public | Visibility::Protected
+            )
+    });
+    Ok(RObject::boolean_rc(found))
 }
 
 pub(crate) fn valid_const(name: &str) -> Result<(), Error> {
