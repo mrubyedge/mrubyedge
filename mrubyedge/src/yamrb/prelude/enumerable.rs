@@ -37,18 +37,6 @@ pub(crate) fn initialize_enumerable(vm: &mut VM) {
     mrb_define_module_cmethod(
         vm,
         enumerable_module.clone(),
-        "all?",
-        Box::new(mrb_enumerable_all),
-    );
-    mrb_define_module_cmethod(
-        vm,
-        enumerable_module.clone(),
-        "any?",
-        Box::new(mrb_enumerable_any),
-    );
-    mrb_define_module_cmethod(
-        vm,
-        enumerable_module.clone(),
         "delete_if",
         Box::new(mrb_enumerable_delete_if),
     );
@@ -270,73 +258,7 @@ fn mrb_enumerable_select(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
 }
 
 // Enumerable#all?: Returns true if all elements match the condition
-fn mrb_enumerable_all(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let original_block = args
-        .last()
-        .cloned()
-        .ok_or_else(|| Error::ArgumentError("block should be specified".to_string()))?;
-    let all_true = Rc::new(Cell::new(true));
-    let all_true_ref = all_true.clone();
-    let broken: Rc<RefCell<Option<Rc<RObject>>>> = Rc::new(RefCell::new(None));
-    let broken_ref = broken.clone();
-    let wrapping_block: RFn = Box::new(move |vm: &mut VM, args: &[Rc<RObject>]| {
-        if !all_true_ref.get() {
-            return Ok(RObject::nil_rc());
-        }
-
-        let block = original_block.clone();
-        let result = record_and_reraise_break(vm, block, args, &broken_ref)?;
-        if !result.is_truthy() {
-            all_true_ref.set(false);
-        }
-        Ok(result)
-    });
-
-    let this = vm.getself()?;
-    let block = rproc_from_rust_block(vm, wrapping_block)?;
-    mrb_funcall_with_block(vm, Some(this.clone()), "each", &[], Some(block))?;
-    vm.pop_fnblock()?;
-
-    if let Some(v) = broken.borrow_mut().take() {
-        return Ok(v);
-    }
-    Ok(RObject::boolean_rc(all_true.get()))
-}
-
 // Enumerable#any?: Returns true if any element matches the condition
-fn mrb_enumerable_any(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let original_block = args
-        .last()
-        .cloned()
-        .ok_or_else(|| Error::ArgumentError("block should be specified".to_string()))?;
-    let found_true = Rc::new(Cell::new(false));
-    let found_true_ref = found_true.clone();
-    let broken: Rc<RefCell<Option<Rc<RObject>>>> = Rc::new(RefCell::new(None));
-    let broken_ref = broken.clone();
-    let wrapping_block: RFn = Box::new(move |vm: &mut VM, args: &[Rc<RObject>]| {
-        if found_true_ref.get() {
-            return Ok(RObject::nil_rc());
-        }
-
-        let block = original_block.clone();
-        let result = record_and_reraise_break(vm, block, args, &broken_ref)?;
-        if result.is_truthy() {
-            found_true_ref.set(true);
-        }
-        Ok(result)
-    });
-
-    let this = vm.getself()?;
-    let block = rproc_from_rust_block(vm, wrapping_block)?;
-    mrb_funcall_with_block(vm, Some(this.clone()), "each", &[], Some(block))?;
-    vm.pop_fnblock()?;
-
-    if let Some(v) = broken.borrow_mut().take() {
-        return Ok(v);
-    }
-    Ok(RObject::boolean_rc(found_true.get()))
-}
-
 // Enumerable#delete_if: Deletes every element for which block evaluates to true
 fn mrb_enumerable_delete_if(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let original_block = args
