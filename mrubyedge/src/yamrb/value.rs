@@ -1524,6 +1524,7 @@ pub enum FastOp {
 /// Ruby procedure (so-called `Proc`) representation (Ruby-defined or native function pointer).
 #[derive(Debug, Clone, Default)]
 pub struct RProc {
+    pub native_callback: Option<NativeCallback>,
     pub break_scope: Option<Rc<std::cell::OnceCell<Weak<super::vm::Breadcrumb>>>>,
     pub definition_target: Option<super::vm::TargetContext>,
     pub visibility_scope: Option<Rc<Cell<Visibility>>>,
@@ -1548,6 +1549,15 @@ pub struct RProc {
 
 /// Native Rust callable used to implement Ruby methods in the VM.
 pub type RFn = Box<dyn Fn(&mut VM, &[Rc<RObject>]) -> Result<Rc<RObject>, Error>>;
+#[derive(Clone)]
+pub struct NativeCallback(pub(crate) Rc<RFn>);
+
+impl std::fmt::Debug for NativeCallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "NativeCallback({:p})", Rc::as_ptr(&self.0))
+    }
+}
+
 /// Interned symbol name used across the VM to identify methods and constants.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RSym {

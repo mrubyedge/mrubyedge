@@ -8,7 +8,7 @@ use super::{
         AsModule, FastOp, InlineAttr, RClass, RFn, RModule, RObject, RProc, RSym, RValue,
         resolve_method,
     },
-    vm::VM,
+    vm::{TargetContext, VM},
 };
 
 fn call_block(
@@ -145,6 +145,18 @@ pub fn mrb_call_block(
     args: &[Rc<RObject>],
     return_register: usize,
 ) -> Result<Rc<RObject>, Error> {
+    invoke_block(vm, block, recv, args, None, return_register, None)
+}
+
+pub(crate) fn invoke_block(
+    vm: &mut VM,
+    block: Rc<RObject>,
+    recv: Option<Rc<RObject>>,
+    args: &[Rc<RObject>],
+    passed_block: Option<Rc<RObject>>,
+    return_register: usize,
+    target: Option<TargetContext>,
+) -> Result<Rc<RObject>, Error> {
     let block = match &block.value {
         RValue::Proc(p) => p.clone(),
         _ => panic!("Not a block"),
@@ -165,7 +177,7 @@ pub fn mrb_call_block(
     });
     vm.current_breadcrumb.replace(new_breadcrumb);
     let res = if block.is_rb_func {
-        call_block(vm, block, recv, args, None, None, return_register)
+        call_block(vm, block, recv, args, passed_block, None, return_register)
     } else if block.is_fnblock {
         let func = vm.pop_fnblock()?;
         let res = func(vm, args);
@@ -503,4 +515,14 @@ fn native_method(vm: &mut VM, name: &str, cmethod: RFn) -> RProc {
         func: Some(vm.register_fn(cmethod)),
         ..RProc::default()
     }
+}
+
+pub fn mrb_native_proc(vm: &mut VM, callback: RFn) -> Result<Rc<RObject>, Error> {
+    let proc = RProc {
+        is_fnblock: true,
+        native_callback: Some(super::value::NativeCallback(Rc::new(callback))),
+        block_self: Some(vm.getself()?),
+        ..RProc::default()
+    };
+    Ok(RObject::proc(proc).to_refcount_assigned())
 }
