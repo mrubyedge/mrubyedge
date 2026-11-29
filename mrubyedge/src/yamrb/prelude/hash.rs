@@ -524,3 +524,63 @@ fn stored_key(key: Value) -> Value {
         key
     }
 }
+
+fn unchanged(h: &RefCell<OrderedHash>, version: u64) -> Result<(), Error> {
+    if h.borrow().version == version {
+        Ok(())
+    } else {
+        Err(Error::RuntimeError("hash modified during iteration".into()))
+    }
+}
+
+fn key_for(vm: &mut VM, h: &RefCell<OrderedHash>, key: &Value) -> Result<ValueHasher, Error> {
+    if let Ok(code) = key.as_hash_key() {
+        return Ok(code);
+    }
+    let version = h.borrow().version;
+    let code: i64 = mrb_funcall(vm, Some(key.clone()), "hash", &[])?
+        .as_ref()
+        .try_into()?;
+    unchanged(h, version)?;
+    let token = ValueHasher::Ruby(code, Rc::as_ptr(key) as usize);
+    if h.borrow().contains_key(&token) {
+        return Ok(token);
+    }
+    let small = h.borrow().len() <= 16;
+    let candidates: Vec<_> = h
+        .borrow()
+        .iter()
+        .filter(|(k, _)| small || !matches!(k, ValueHasher::Ruby(hash, _) if *hash != code))
+        .map(|(id, (stored, _))| (id.clone(), stored.clone()))
+        .collect();
+    for (stored, candidate) in candidates {
+        let same = equal(vm, key, &candidate, "eql?")?;
+        unchanged(h, version)?;
+        if same {
+            return Ok(stored);
+        }
+    }
+    Ok(token)
+}
+
+pub(crate) fn lookup(vm: &mut VM, this: Value, key: Value) -> ResultValue {
+    let h = table(&this)?;
+    let code = key_for(vm, h, &key)?;
+    if let Some((_, value)) = h.borrow().get(&code) {
+        return Ok(value.clone());
+    }
+    mrb_funcall(vm, Some(this), "default", &[key])
+}
+
+pub(crate) fn put(vm: &mut VM, this: &Value, key: Value, value: Value) -> ResultValue {
+    this.check_frozen()?;
+    let h = table(this)?;
+    let code = key_for(vm, h, &key)?;
+    let mut h = this.hash_borrow_mut()?;
+    let copy = h
+        .get(&code)
+        .map(|p| p.0.clone())
+        .unwrap_or_else(|| stored_key(key));
+    h.insert(code, (copy, value.clone()));
+    Ok(value)
+}
