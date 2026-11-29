@@ -106,6 +106,22 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
             Box::new(move |vm, args| scan(vm, args, name)),
         );
     }
+    for name in ["select!", "reject!"] {
+        mrb_define_cmethod(
+            vm,
+            hash_class.clone(),
+            name,
+            Box::new(move |vm, args| filter(vm, args, name == "select!")),
+        );
+    }
+    for name in ["==", "eql?"] {
+        mrb_define_cmethod(
+            vm,
+            hash_class.clone(),
+            name,
+            Box::new(move |vm, args| compare(vm, args, name)),
+        );
+    }
 }
 
 pub fn mrb_hash_new(_: &mut VM, _: &[Value]) -> ResultValue {
@@ -568,4 +584,64 @@ fn scan(vm: &mut VM, args: &[Value], method: &str) -> ResultValue {
     } else {
         RObject::nil_rc()
     })
+}
+
+fn filter(vm: &mut VM, args: &[Value], select: bool) -> ResultValue {
+    let this = vm.getself()?;
+    this.check_frozen()?;
+    let h = table(&this)?;
+    let block = super::collection::iteration_block(vm, args)?;
+    let pairs: Vec<_> = h
+        .borrow()
+        .iter()
+        .map(|(id, entry)| (id.clone(), entry.clone()))
+        .collect();
+    let mut removed = false;
+    for (id, entry) in pairs {
+        if !h.borrow().contains_key(&id) {
+            continue;
+        }
+        if mrb_call_block(vm, block.clone(), None, &[pair(entry)], 0)?.is_truthy() != select {
+            removed |= this.hash_borrow_mut()?.remove(&id).is_some();
+        }
+    }
+    Ok(if removed { this } else { RObject::nil_rc() })
+}
+
+fn compare(vm: &mut VM, args: &[Value], method: &'static str) -> ResultValue {
+    let args = vm.native_args(args);
+    arity(args.len(), 1, 1)?;
+    let this = vm.getself()?;
+    let other = &args[0];
+    let a = table(&this)?;
+    let Ok(b) = table(other) else {
+        return Ok(RObject::boolean_rc(false));
+    };
+    if Rc::ptr_eq(&this, other) {
+        return Ok(RObject::boolean_rc(true));
+    }
+    let eq = nonrecursive(vm, &this, other, method, |vm| {
+        if a.borrow().len() != b.borrow().len() {
+            return Ok(false);
+        }
+        let va = a.borrow().version;
+        let vb = b.borrow().version;
+        let pairs: Vec<_> = a.borrow().values().cloned().collect();
+        for (k, v) in pairs {
+            let id = key_for(vm, b, &k)?;
+            unchanged(a, va)?;
+            let entry = b.borrow().get(&id).cloned();
+            let Some((_, v2)) = entry else {
+                return Ok(false);
+            };
+            let same = equal(vm, &v, &v2, method)?;
+            unchanged(a, va)?;
+            unchanged(b, vb)?;
+            if !same {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })?;
+    Ok(RObject::boolean_rc(eq.unwrap_or(true)))
 }
