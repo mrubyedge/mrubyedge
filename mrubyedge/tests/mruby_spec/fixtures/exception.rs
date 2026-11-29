@@ -1,3 +1,4 @@
+use super::Value;
 use mrubyedge::{
     Error,
     yamrb::{
@@ -7,7 +8,6 @@ use mrubyedge::{
     },
 };
 use std::rc::Rc;
-type Value = Rc<RObject>;
 
 fn unimplemented_method(vm: &mut VM, _: &[Value]) -> Result<Value, Error> {
     let description = "function is unimplemented on this machine";

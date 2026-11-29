@@ -1,3 +1,4 @@
+use super::Value;
 use super::argument;
 use mrubyedge::{
     Error,
@@ -8,7 +9,6 @@ use mrubyedge::{
     },
 };
 use std::rc::Rc;
-type Value = Rc<RObject>;
 
 fn environment(args: &[Value]) -> Result<Option<&Rc<ENV>>, Error> {
     match &argument(args, 0)?.value {

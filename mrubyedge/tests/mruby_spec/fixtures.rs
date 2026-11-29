@@ -1,7 +1,15 @@
+//! Native equivalents of the test-driver methods called by the upstream Ruby files.
+use std::rc::Rc;
+
 use mrubyedge::{
     Error,
-    yamrb::{value::RFn, vm::VM},
+    yamrb::{
+        value::{RFn, RObject},
+        vm::VM,
+    },
 };
+
+type Value = Rc<RObject>;
 
 mod array;
 mod env;
@@ -12,10 +20,7 @@ mod string;
 mod sysfail;
 mod vformat;
 
-fn argument(
-    args: &[std::rc::Rc<mrubyedge::yamrb::value::RObject>],
-    index: usize,
-) -> Result<&std::rc::Rc<mrubyedge::yamrb::value::RObject>, Error> {
+fn argument(args: &[Value], index: usize) -> Result<&Value, Error> {
     args.get(index)
         .ok_or_else(|| Error::ArgumentError("missing fixture argument".into()))
 }
