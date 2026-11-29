@@ -11,6 +11,9 @@ use crate::{
     },
 };
 
+type Value = Rc<RObject>;
+type ResultValue = Result<Value, Error>;
+
 pub(crate) fn initialize_object(vm: &mut VM) {
     let object_class = vm.object_class.clone();
     let klass = RObject::class(object_class.clone(), vm);
@@ -151,6 +154,9 @@ pub(crate) fn initialize_object(vm: &mut VM) {
         "public_send",
         Box::new(mrb_object_public_send),
     );
+
+    mrb_define_cmethod(vm, object_class.clone(), "=~", Box::new(no_match));
+    mrb_define_cmethod(vm, object_class.clone(), "!~", Box::new(not_match));
 
     // define global consts:
     vm.consts.insert(
@@ -954,4 +960,16 @@ fn mrb_object_extend(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
     }
 
     Ok(this)
+}
+
+fn no_match(_vm: &mut VM, args: &[Value]) -> ResultValue {
+    super::module::arity(args.len(), 1, 1)?;
+    Ok(RObject::nil_rc())
+}
+
+fn not_match(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let recv = vm.getself()?;
+    Ok(RObject::boolean_rc(
+        mrb_funcall(vm, Some(recv), "=~", args)?.is_falsy(),
+    ))
 }
