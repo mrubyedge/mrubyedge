@@ -81,3 +81,73 @@ pub(crate) fn compare(a: &RValue, b: &RValue) -> Option<Ordering> {
 pub(crate) fn spaceship(a: &RValue, b: &RValue) -> Value {
     compare(a, b).map_or_else(RObject::nil_rc, |ord| RObject::integer_rc(ord as i64))
 }
+
+pub(crate) fn integer_mod(a: i64, b: i64) -> Result<i64, Error> {
+    if b == 0 {
+        return Err(Error::ZeroDivisionError);
+    }
+    let r = a.wrapping_rem(b);
+    Ok(if r != 0 && (r < 0) != (b < 0) {
+        r + b
+    } else {
+        r
+    })
+}
+
+pub(crate) fn integer_pow(base: i64, exponent: i64) -> ResultValue {
+    if exponent < 0 {
+        return Ok(float_value((base as f64).powf(exponent as f64)));
+    }
+    if exponent > u32::MAX as i64 {
+        let value = match base {
+            0 => Some(0),
+            1 => Some(1),
+            -1 => Some(if exponent % 2 == 0 { 1 } else { -1 }),
+            _ => None,
+        };
+        return checked_integer(value);
+    }
+    checked_integer(base.checked_pow(exponent as u32))
+}
+
+pub(crate) fn float_mod(a: f64, b: f64) -> Result<f64, Error> {
+    if b == 0.0 {
+        return Err(Error::ZeroDivisionError);
+    }
+    let r = a % b;
+    Ok(if r != 0.0 && r.signum() != b.signum() {
+        r + b
+    } else {
+        r
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumericOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Eq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl NumericOp {
+    pub(crate) fn name(self) -> &'static str {
+        use NumericOp::*;
+        match self {
+            Add => "+",
+            Sub => "-",
+            Mul => "*",
+            Div => "/",
+            Eq => "==",
+            Lt => "<",
+            Le => "<=",
+            Gt => ">",
+            Ge => ">=",
+        }
+    }
+}
