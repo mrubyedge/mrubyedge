@@ -78,6 +78,14 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
     mrb_define_cmethod(vm, hash_class.clone(), "[]", Box::new(index));
     mrb_define_cmethod(vm, hash_class.clone(), "[]=", Box::new(store));
     mrb_define_cmethod(vm, hash_class.clone(), "has_key?", Box::new(has_key));
+    mrb_define_cmethod(vm, hash_class.clone(), "default", Box::new(default));
+    mrb_define_cmethod(vm, hash_class.clone(), "default=", Box::new(set_default));
+    mrb_define_cmethod(
+        vm,
+        hash_class.clone(),
+        "default_proc",
+        Box::new(default_proc),
+    );
 }
 
 pub fn mrb_hash_new(_: &mut VM, _: &[Value]) -> ResultValue {
@@ -565,4 +573,40 @@ fn has_key(vm: &mut VM, args: &[Value]) -> ResultValue {
     let h = table(&this)?;
     let id = key_for(vm, h, &args[0])?;
     Ok(RObject::boolean_rc(h.borrow().contains_key(&id)))
+}
+
+fn default(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    let args = vm.native_args(args);
+    arity(args.len(), 0, 1)?;
+    let h = table(&this)?;
+    let block = h.borrow().default_proc.clone();
+    if let Some(block) = block {
+        if let Some(key) = args.first() {
+            mrb_call_block(vm, block, None, &[this, key.clone()], 0)
+        } else {
+            Ok(RObject::nil_rc())
+        }
+    } else {
+        Ok(h.borrow().default.clone().unwrap_or_else(RObject::nil_rc))
+    }
+}
+
+fn set_default(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let this = vm.getself()?;
+    let args = vm.native_args(args);
+    arity(args.len(), 1, 1)?;
+    let mut h = this.hash_borrow_mut()?;
+    h.default_proc = None;
+    h.default = Some(args[0].clone());
+    Ok(args[0].clone())
+}
+
+fn default_proc(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(vm.native_args(args).len(), 0, 0)?;
+    Ok(table(vm.getself()?.as_ref())?
+        .borrow()
+        .default_proc
+        .clone()
+        .unwrap_or_else(RObject::nil_rc))
 }
