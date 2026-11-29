@@ -1317,20 +1317,6 @@ pub(crate) fn do_op_send(
     do_op_send_with_id(vm, recv_index, blk_index, a, method_id, c)
 }
 
-fn read_keyword_pairs(
-    vm: &mut VM,
-    start: usize,
-    count: usize,
-) -> Result<RHashMap<RSym, Rc<RObject>>, Error> {
-    let mut map = RHashMap::default();
-    for i in 0..count {
-        let key = vm.get_current_regs_cloned(start + 2 * i)?.intern()?;
-        let value = vm.get_current_regs_cloned(start + 2 * i + 1)?;
-        map.insert(key, value);
-    }
-    Ok(map)
-}
-
 pub(crate) fn do_op_send_with_id(
     vm: &mut VM,
     recv_index: usize,
