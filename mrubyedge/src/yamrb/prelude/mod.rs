@@ -44,6 +44,7 @@ pub fn prelude(vm: &mut VM) {
     falseclass::initialize_falseclass(vm);
     symbol::initialize_symbol(vm);
     proc::initialize_proc(vm);
+    defined::initialize(vm);
     string::initialize_string(vm);
     enumerable::initialize_enumerable(vm);
     array::initialize_array(vm);

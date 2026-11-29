@@ -124,3 +124,64 @@ fn receiver_method(vm: &mut VM, args: &[Value]) -> Result<bool, Error> {
     )?
     .is_truthy())
 }
+
+pub(crate) fn initialize(vm: &mut VM) {
+    let kernel = vm.get_module_by_name("Kernel");
+    type Query = fn(&mut VM, &[Value]) -> Result<bool, Error>;
+    let queries: &[(&str, &str, Query)] = &[
+        ("__defined_ivar?", "instance-variable", |vm, args| {
+            Ok(vm
+                .getself()?
+                .ivar
+                .borrow()
+                .contains_key(&args[0].intern()?.name))
+        }),
+        ("__defined_gvar?", "global-variable", |vm, args| {
+            Ok(vm.globals.contains_key(&args[0].intern()?.name))
+        }),
+        ("__defined_cvar?", "class variable", |vm, args| {
+            Ok(super::super::optable::cvar_lookup(vm, &args[0].intern()?.name).is_ok())
+        }),
+        ("__defined_const?", "constant", |vm, args| {
+            Ok(lexical_const(vm, &args[0].intern()?.name).is_some())
+        }),
+        ("__defined_const_path?", "constant", constant_path),
+        ("__defined_method?", "method", bare_method),
+        ("__defined_method_on?", "method", receiver_method),
+        ("__defined_yield?", "yield", |vm, _| {
+            Ok(vm.lexical_method().is_some_and(|ci| ci.has_block.get()))
+        }),
+        ("__defined_super?", "super", |vm, _| {
+            let Some(ci) = vm.lexical_method() else {
+                return Ok(false);
+            };
+            let recv = vm.getself()?;
+            Ok(ci.method_owner.as_ref().is_some_and(|owner| {
+                resolve_next_method(&recv.singleton_or_this_class(vm), &ci.method_id.name, owner)
+                    .is_some()
+            }))
+        }),
+    ];
+    for &(name, label, query) in queries {
+        let arity = match name {
+            "__defined_yield?" | "__defined_super?" => 0,
+            "__defined_const_path?" | "__defined_method_on?" => 2,
+            _ => 1,
+        };
+        mrb_define_module_cmethod(
+            vm,
+            kernel.clone(),
+            name,
+            Box::new(move |vm, args| {
+                if args.len() != arity {
+                    return Err(Error::ArgumentError(format!("expected {arity} arguments")));
+                }
+                Ok(description(query(vm, args)?, label))
+            }),
+        );
+        kernel
+            .visibility
+            .borrow_mut()
+            .insert(name.into(), Visibility::Private);
+    }
+}
