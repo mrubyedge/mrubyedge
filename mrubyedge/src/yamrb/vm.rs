@@ -1322,6 +1322,7 @@ pub struct IREP {
 
 #[derive(Debug, Clone)]
 pub struct ConstCacheEntry {
+    pub nesting: Rc<[Rc<RModule>]>,
     pub version: u64,
     /// Namespace the constant was resolved through, by identity; guards the
     /// same site against seeing a different lexical scope.

@@ -791,12 +791,10 @@ fn cvar_set(vm: &mut VM, name: &str, value: Rc<RObject>) {
 pub(crate) fn op_getconst(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
     let name = vm.current_irep.syms[b as usize].name.clone();
-    // In an instance method there is no lexical namespace, so fall back to the
-    // runtime class of self.
-    let ns = current_namespace(vm).or_else(|| {
-        vm.current_regs()[0]
-            .clone()
-            .map(|o| o.get_class(vm).module.clone())
+    // Methods retain the lexical namespace in which their body was defined.
+    let ns = Some(match &vm.lexical_scope {
+        TargetContext::Class(c) => c.module.clone(),
+        TargetContext::Module(m) => m.clone(),
     });
 
     // Inline constant cache: the site is the previous instruction's offset
@@ -812,6 +810,7 @@ pub(crate) fn op_getconst(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
             .and_then(|slot| slot.as_ref())
             .filter(|entry| {
                 entry.version == version
+                    && Rc::ptr_eq(&entry.nesting, &vm.lexical_nesting)
                     && entry.ns.as_ref().map(Rc::as_ptr) == ns.as_ref().map(Rc::as_ptr)
             })
             .map(|entry| entry.value.clone())
@@ -821,22 +820,8 @@ pub(crate) fn op_getconst(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         return Ok(());
     }
 
-    // Miss: walk the namespace chain upwards, then the global table.
-    let mut resolved: Option<Rc<RObject>> = None;
-    let mut current = ns.clone();
-    while let Some(cur) = current.clone() {
-        if let Some(val) = cur.consts.borrow().get(&name).cloned() {
-            resolved = Some(val);
-            break;
-        }
-        current = cur.parent.borrow().clone();
-    }
-    if resolved.is_none()
-        && let Some(val) = vm.consts.get(&name).cloned()
-    {
-        resolved = Some(val);
-    }
-    let value = resolved.ok_or_else(|| Error::NameError(name))?;
+    let value =
+        super::prelude::defined::lexical_const(vm, &name).ok_or_else(|| Error::NameError(name))?;
 
     let mut caches = vm.current_irep.const_cache.borrow_mut();
     if caches.len() <= site {
@@ -845,6 +830,7 @@ pub(crate) fn op_getconst(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     caches[site] = Some(ConstCacheEntry {
         version,
         ns,
+        nesting: vm.lexical_nesting.clone(),
         value: value.clone(),
     });
     drop(caches);
