@@ -95,24 +95,6 @@ pub(crate) fn initialize_string(vm: &mut VM) {
     mrb_define_cmethod(
         vm,
         string_class.clone(),
-        "start_with?",
-        Box::new(mrb_string_start_with),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "end_with?",
-        Box::new(mrb_string_end_with),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
-        "include?",
-        Box::new(mrb_string_include),
-    );
-    mrb_define_cmethod(
-        vm,
-        string_class.clone(),
         "upcase",
         Box::new(mrb_string_upcase),
     );
@@ -208,6 +190,14 @@ pub(crate) fn initialize_string(vm: &mut VM) {
             string_class.clone(),
             name,
             Box::new(move |vm, args| search(vm, args, name)),
+        );
+    }
+    for name in ["start_with?", "end_with?", "include?"] {
+        mrb_define_cmethod(
+            vm,
+            string_class.clone(),
+            name,
+            Box::new(move |vm, args| contains(vm, args, name)),
         );
     }
 }
@@ -462,24 +452,6 @@ fn mrb_string_strip_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObjec
 fn mrb_string_to_sym(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this: String = vm.getself()?.as_ref().try_into()?;
     Ok(Rc::new(RObject::symbol(RSym::new(this))))
-}
-
-fn mrb_string_start_with(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    let prefix: String = args[0].as_ref().try_into()?;
-    Ok(RObject::boolean_rc(this.starts_with(&prefix)))
-}
-
-fn mrb_string_end_with(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    let suffix: String = args[0].as_ref().try_into()?;
-    Ok(RObject::boolean_rc(this.ends_with(&suffix)))
-}
-
-fn mrb_string_include(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: String = vm.getself()?.as_ref().try_into()?;
-    let search: String = args[0].as_ref().try_into()?;
-    Ok(RObject::boolean_rc(this.contains(&search)))
 }
 
 /// Returns an array of characters.
@@ -958,4 +930,16 @@ fn search(vm: &mut VM, args: &[Value], name: &str) -> ResultValue {
     Ok(index.map_or_else(RObject::nil_rc, |i| {
         RObject::integer_rc(if raw { offsets[i] } else { i } as i64)
     }))
+}
+
+fn contains(vm: &mut VM, args: &[Value], name: &str) -> ResultValue {
+    let this = vm.getself()?;
+    let bytes = borrowed_bytes(&this)?;
+    let needle = borrowed_bytes(arg(args)?)?;
+    let found = match name {
+        "start_with?" => bytes.starts_with(&needle),
+        "end_with?" => bytes.ends_with(&needle),
+        _ => needle.is_empty() || bytes.windows(needle.len()).any(|w| w == needle.as_slice()),
+    };
+    Ok(RObject::boolean_rc(found))
 }
