@@ -49,6 +49,17 @@ pub fn prelude(vm: &mut VM) {
     range::initialize_range(vm);
     shared_memory::initialize_shared_memory(vm);
     float::initialize_float(vm);
+    // Duplicating a built-in class copies its allocator even though the
+    // duplicate is a sibling of the original in the superclass chain.
+    use super::value::RType;
+    for (name, tt) in [
+        ("Array", RType::Array),
+        ("Hash", RType::Hash),
+        ("String", RType::String),
+        ("Exception", RType::Exception),
+    ] {
+        vm.get_class_by_name(name).instance_type.set(Some(tt));
+    }
     #[cfg(feature = "mruby-random")]
     rand::initialize_rand(vm);
     #[cfg(feature = "mruby-regexp")]

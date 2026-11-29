@@ -1,13 +1,19 @@
-use std::rc::Rc;
-
+use super::module::{arity, body_visibility, scope};
 use crate::{
     Error,
     yamrb::{
-        helpers::{mrb_define_cmethod, mrb_define_cmethod_attr, mrb_funcall},
+        helpers::{
+            mrb_call_block_under, mrb_define_cmethod, mrb_define_cmethod_attr, mrb_funcall,
+            mrb_funcall_with_block,
+        },
         value::*,
         vm::VM,
     },
 };
+use std::rc::Rc;
+
+type Value = Rc<RObject>;
+type ResultValue = Result<Value, Error>;
 
 pub(crate) fn initialize_class(vm: &mut VM) {
     let module_class = vm.get_class_by_name("Module");
@@ -19,6 +25,12 @@ pub(crate) fn initialize_class(vm: &mut VM) {
     );
 
     let class_class = vm.define_standard_class_with_superclass("Class", module_class);
+    mrb_define_cmethod(
+        vm,
+        class_class.clone(),
+        "inherited",
+        Box::new(|_, _| Ok(RObject::nil_rc())),
+    );
 
     // Create singleton class for Object class
     RObject::class(vm.object_class.clone(), vm).initialize_or_get_singleton_class_for_class(vm);
@@ -65,26 +77,59 @@ pub(crate) fn initialize_class(vm: &mut VM) {
     mrb_define_cmethod(vm, class_class, "ancestors", Box::new(mrb_class_ancestors));
 }
 
-fn mrb_class_new(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let class = vm.getself()?;
-    let class = match &class.value {
-        RValue::Class(c) => c.clone(),
-        _ => {
-            return Err(Error::RuntimeError(
-                "Class#new must be called from class".to_string(),
-            ));
-        }
+fn mrb_class_new(vm: &mut VM, args: &[Value]) -> ResultValue {
+    let receiver = vm.getself()?;
+    let RValue::Class(c) = &receiver.value else {
+        return Err(Error::TypeMismatch);
     };
-
-    let obj = if inherits(&class, &vm.get_class_by_name("Exception")) {
-        super::exception::allocate(class)
-    } else {
-        RObject::instance(class)
+    let block = vm.native_block.clone();
+    let args = vm.native_args(args);
+    if c.is_singleton {
+        return Err(Error::TypeMismatch);
     }
-    .to_refcount_assigned();
-
-    mrb_funcall(vm, Some(obj.clone()), "initialize", args)?;
-
+    let obj = if Rc::ptr_eq(c, &vm.get_class_by_name("Class")) {
+        arity(args.len(), 0, 1)?;
+        let parent = match args.first().map(|a| &a.value) {
+            None => vm.object_class.clone(),
+            Some(RValue::Class(c))
+                if !c.is_singleton && !Rc::ptr_eq(c, &vm.get_class_by_name("Class")) =>
+            {
+                c.clone()
+            }
+            _ => return Err(Error::TypeMismatch),
+        };
+        let child = Rc::new(RClass::new("", Some(parent.clone()), None));
+        child.update_module_weakref();
+        let obj = RObject::class(child, vm);
+        obj.initialize_or_get_singleton_class_for_class(vm);
+        let parent = RObject::class(parent, vm);
+        mrb_funcall(vm, Some(parent), "inherited", std::slice::from_ref(&obj))?;
+        obj
+    } else if Rc::ptr_eq(c, &vm.get_class_by_name("Module")) {
+        arity(args.len(), 0, 0)?;
+        RObject::class_or_module(Rc::new(RModule::new("")), vm)
+    } else {
+        let value = match instance_type(c) {
+            Some(RType::Array) => RObject::array(Vec::new()).with_class(c.clone()),
+            Some(RType::Hash) => RObject::hash(RHash::default()).with_class(c.clone()),
+            Some(RType::String) => RObject::string(String::new()).with_class(c.clone()),
+            Some(RType::Exception) => super::exception::allocate(c.clone()),
+            _ => RObject::instance(c.clone()),
+        };
+        let obj = value.to_refcount_assigned();
+        vm.forward_keywords();
+        mrb_funcall_with_block(vm, Some(obj.clone()), "initialize", args, block)?;
+        return Ok(obj);
+    };
+    if let Some(block) = block {
+        mrb_call_block_under(
+            vm,
+            block,
+            obj.clone(),
+            std::slice::from_ref(&obj),
+            scope(&obj.namespace()?),
+        )?;
+    }
     Ok(obj)
 }
 
