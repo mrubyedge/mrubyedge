@@ -125,7 +125,7 @@ pub struct VM {
     /// unwinding cannot invalidate it; the unwinder delivers the break value
     /// when the frame owning that crumb returns.
     pub break_landing: RefCell<Option<(Rc<Breadcrumb>, usize)>>,
-    pub kargs: RefCell<Option<RHashMap<RSym, Rc<RObject>>>>,
+    pub kargs: RefCell<Option<Rc<RObject>>>,
     pub current_kargs: RefCell<Option<Rc<KArgs>>>,
     pub(crate) native_block: Option<Rc<RObject>>,
     pub target_class: TargetContext,

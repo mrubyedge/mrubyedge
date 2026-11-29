@@ -1179,9 +1179,8 @@ pub(crate) fn op_ssend(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 
 pub(crate) fn op_ssendb(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b, c) = operand.as_bbb()?;
-    let n: usize = (c & 0x0f) as usize;
-    let k: usize = (c >> 4) as usize;
-    do_op_send(vm, 0, Some(a as usize + n + k * 2 + 1), a, b, c)
+    let (n, k) = call_slots(c);
+    do_op_send(vm, 0, Some(a as usize + n + k + 1), a, b, c)
 }
 
 pub(crate) fn op_send(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
@@ -1191,9 +1190,8 @@ pub(crate) fn op_send(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 
 pub(crate) fn op_sendb(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b, c) = operand.as_bbb()?;
-    let n: usize = (c & 0x0f) as usize;
-    let k: usize = (c >> 4) as usize;
-    do_op_send(vm, a as usize, Some(a as usize + n + k * 2 + 1), a, b, c)
+    let (n, k) = call_slots(c);
+    do_op_send(vm, a as usize, Some(a as usize + n + k + 1), a, b, c)
 }
 
 pub(crate) fn op_ssend0(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
@@ -1383,7 +1381,8 @@ pub(crate) fn do_op_send_with_id(
         return Ok(());
     }
 
-    let block_index = a as usize + n + k * 2 + 1;
+    let (pos_slots, key_slots) = call_slots(c);
+    let mut block_index = a as usize + pos_slots + key_slots + 1;
 
     let recv = if recv_index == 0 {
         vm.getself()?
@@ -1391,21 +1390,19 @@ pub(crate) fn do_op_send_with_id(
         vm.get_current_regs_cloned(recv_index)?
     };
 
-    let map = read_keyword_pairs(vm, a as usize + n + 1, k)?;
+    let kw_start = a as usize + pos_slots + 1;
+    let keywords = read_keywords(vm, kw_start, k)?;
 
     let block = if let Some(blk_index) = blk_index {
         let value = vm.get_current_regs_cloned(blk_index)?;
-        let block = match &value.value {
+        match &value.value {
             RValue::Nil | RValue::Proc(_) => value,
             _ => {
-                // Ruby to_proc can reuse argument registers. Preserve them
-                // only on this conversion path; ordinary Ruby sends allocate
-                // no argument vector.
-                let start = a as usize + 1;
-                let saved = vm.current_regs()[start..start + n].to_vec();
-                let converted = mrb_funcall(vm, Some(value), "to_proc", &[]);
-                vm.current_regs()[start..start + n].clone_from_slice(&saved);
-                let converted = converted?;
+                let converted =
+                    mrb_funcall(vm, Some(value), "to_proc", &[]).map_err(|error| match error {
+                        Error::NoMethodError(_) => Error::TypeMismatch,
+                        other => other,
+                    })?;
                 if !matches!(converted.value, RValue::Proc(_)) {
                     return Err(Error::TaggedError(
                         "TypeError".into(),
@@ -1414,11 +1411,23 @@ pub(crate) fn do_op_send_with_id(
                 }
                 converted
             }
-        };
-        block
+        }
     } else {
         RObject::nil_rc()
     };
+    if n == 15 {
+        let packed = vm.get_current_regs_cloned(a as usize + 1)?;
+        let RValue::Array(items) = &packed.value else {
+            return Err(Error::TypeMismatch);
+        };
+        let items = items.borrow();
+        n = items.len();
+        block_index = a as usize + n + 1;
+        vm.ensure_registers(block_index + 2);
+        for (i, arg) in items.iter().enumerate() {
+            vm.current_regs()[a as usize + i + 1] = Some(arg.clone());
+        }
+    }
     vm.current_regs()[block_index].replace(block.clone());
 
     let klass = recv.get_class(vm);
@@ -1476,7 +1485,7 @@ pub(crate) fn do_op_send_with_id(
         }
     };
 
-    vm.kargs.borrow_mut().replace(map);
+    vm.kargs.replace(keywords);
 
     // Inline send paths, cache hits only: the first (cold) call runs the real
     // method; once the site is warm and the version/class guards hold, tagged
@@ -1616,7 +1625,6 @@ fn unshift_method_name(vm: &mut VM, method_id: &RSym, a: usize, total_args: usiz
     let method_name = RObject::symbol(method_id.clone()).to_refcount_assigned();
     for i in (a + 1..=a + total_args).rev() {
         let val = vm.current_regs().get(i).and_then(|r| r.as_ref().cloned());
-        val.as_ref().cloned().map(|v| mrb_call_inspect(vm, v));
         vm.current_regs()[i + 1].replace(val.unwrap_or_else(RObject::nil_rc));
     }
     vm.current_regs()[a + 1].replace(method_name);
@@ -1625,6 +1633,14 @@ fn unshift_method_name(vm: &mut VM, method_id: &RSym, a: usize, total_args: usiz
 pub(crate) fn kwarg_op_enter(vm: &mut VM, rest_pos: usize) {
     let kwrest_reg = Cell::new(rest_pos);
     let current_arg = if let Some(args) = vm.kargs.borrow_mut().take() {
+        let RValue::Hash(entries) = &args.value else {
+            unreachable!("keyword dictionary")
+        };
+        let args = entries
+            .borrow()
+            .values()
+            .filter_map(|(k, v)| Some((k.intern().ok()?, v.clone())))
+            .collect();
         let upper = vm.current_kargs.borrow_mut().take();
         KArgs {
             args: RefCell::new(args),
@@ -1798,19 +1814,8 @@ pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
             .collect::<Result<Vec<_>, _>>()?
     };
     let kw_start = a + 1 + if n == 0x0f { 1 } else { n };
-    let (kwargs, block_index) = if nk == 0x0f {
-        let packed = vm.get_current_regs_cloned(kw_start)?;
-        let RValue::Hash(hash) = &packed.value else {
-            return Err(Error::TypeMismatch);
-        };
-        let mut kwargs = RHashMap::default();
-        for (key, value) in hash.borrow().values() {
-            kwargs.insert(key.intern()?, value.clone());
-        }
-        (kwargs, kw_start + 1)
-    } else {
-        (read_keyword_pairs(vm, kw_start, nk)?, kw_start + 2 * nk)
-    };
+    let keywords = read_keywords(vm, kw_start, nk)?;
+    let block_index = kw_start + call_slots(b).1;
     let block = vm.get_current_regs_cloned(block_index)?;
     let has_block = !matches!(block.value, RValue::Nil);
 
@@ -1829,7 +1834,7 @@ pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         if has_block {
             args.push(block.clone());
         }
-        vm.kargs.borrow_mut().replace(kwargs);
+        vm.kargs.replace(keywords);
         kwarg_op_enter(vm, 0);
         vm.current_regs()[a].replace(recv);
         vm.current_regs_offset += a;
@@ -1850,12 +1855,7 @@ pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     }
 
     let argc = args.len();
-    if a + argc + 1 >= vm.current_regs().len() {
-        return Err(Error::TaggedError(
-            "SystemStackError".into(),
-            "too many arguments for super".into(),
-        ));
-    }
+    vm.ensure_registers(a + argc + 2);
     let upper = vm.current_breadcrumb.take();
     let new_breadcrumb = Rc::new(Breadcrumb {
         upper,
@@ -1865,7 +1865,7 @@ pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     });
     vm.current_breadcrumb.replace(new_breadcrumb);
 
-    vm.kargs.borrow_mut().replace(kwargs);
+    vm.kargs.replace(keywords);
     vm.current_regs()[a].replace(recv);
     for (i, arg) in args.into_iter().enumerate() {
         vm.current_regs()[a + 1 + i].replace(arg);
