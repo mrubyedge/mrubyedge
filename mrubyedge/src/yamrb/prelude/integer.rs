@@ -103,11 +103,50 @@ pub(crate) fn initialize_integer(vm: &mut VM) {
             Box::new(move |vm, args| round_integer(vm, args, name)),
         );
     }
+    crate::yamrb::helpers::mrb_define_class_cmethod(
+        vm,
+        integer_class.clone(),
+        "__ensure",
+        Box::new(|_, args| Ok(RObject::integer_rc(as_integer(arg(args)?)?))),
+    );
+    for name in ["next", "succ"] {
+        mrb_define_cmethod(
+            vm,
+            integer_class.clone(),
+            name,
+            Box::new(|vm, _| {
+                let n: i64 = vm.getself()?.as_ref().try_into()?;
+                checked_integer(n.checked_add(1))
+            }),
+        );
+    }
+    mrb_define_cmethod(vm, integer_class.clone(), "+@", Box::new(mrb_integer_to_i));
 }
 
-fn mrb_integer_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: i64 = vm.getself()?.as_ref().try_into()?;
-    Ok(Rc::new(RObject::string(this.to_string())))
+fn mrb_integer_inspect(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let value: i64 = vm.getself()?.as_ref().try_into()?;
+    let base = match args {
+        [] => 10,
+        [base] => as_integer(base)?,
+        _ => return Err(Error::ArgumentError("expected 0..1 arguments".into())),
+    };
+    if !(2..=36).contains(&base) {
+        return Err(Error::ArgumentError("invalid radix".into()));
+    }
+    let mut n = value.unsigned_abs();
+    let mut digits = Vec::new();
+    loop {
+        digits.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % base as u64) as usize]);
+        n /= base as u64;
+        if n == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        digits.push(b'-');
+    }
+    digits.reverse();
+    Ok(RObject::string_from_bytes(digits, true).to_refcount_assigned())
 }
 
 fn mrb_integer_times(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
