@@ -307,19 +307,17 @@ impl RObject {
     }
 
     pub fn string(s: String) -> Self {
-        RObject {
-            tt: RType::String,
-            value: RValue::String(RefCell::new(s.into_bytes()), Cell::new(true)),
-            object_id: (UNSET_OBJECT_ID).into(),
-            singleton_class: RefCell::new(None),
-            ivar: RefCell::new(IvarMap::new()),
-        }
+        Self::string_from_bytes(s.into_bytes(), true)
     }
 
     pub fn string_from_vec(v: Vec<u8>) -> Self {
+        Self::string_from_bytes(v, false)
+    }
+
+    pub fn string_from_bytes(v: Vec<u8>, utf8: bool) -> Self {
         RObject {
             tt: RType::String,
-            value: RValue::String(RefCell::new(v), Cell::new(false)),
+            value: RValue::String(RefCell::new(v), Cell::new(utf8)),
             object_id: (UNSET_OBJECT_ID).into(),
             singleton_class: RefCell::new(None),
             ivar: RefCell::new(IvarMap::new()),

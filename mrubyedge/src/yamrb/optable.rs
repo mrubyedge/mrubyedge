@@ -606,11 +606,7 @@ pub(crate) fn op_loadl(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         RPool::Str(s) => Rc::new(RObject::string(s)),
         RPool::Int(i) => RObject::integer_rc(i),
         RPool::Float(f) => Rc::new(RObject::float(f)),
-        RPool::Data(_) => {
-            return Err(Error::Internal(
-                "Binary data in pool not supported yet".to_string(),
-            ));
-        }
+        RPool::Data(bytes) => RObject::string_from_bytes(bytes, true).to_refcount_assigned(),
     };
     vm.current_regs()[a as usize].replace(val);
     Ok(())
@@ -2631,7 +2627,15 @@ pub(crate) fn op_apost(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 
 pub(crate) fn op_symbol(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
-    let symstr = vm.current_irep.pool[b as usize].as_str().to_string();
+    let symstr = match vm.current_irep.pool.get(b as usize) {
+        Some(RPool::Str(name)) => name.clone(),
+        Some(RPool::Data(_)) => return Err(Error::ArgumentError("invalid symbol encoding".into())),
+        _ => {
+            return Err(Error::internal(
+                "expected a string in the symbol literal pool",
+            ));
+        }
+    };
     let sym = RSym::new(symstr);
     let val = RObject::symbol(sym);
     vm.current_regs()[a as usize].replace(val.to_refcount_assigned());
@@ -2639,11 +2643,7 @@ pub(crate) fn op_symbol(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 }
 
 pub(crate) fn op_string(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
-    let (a, b) = operand.as_bb()?;
-    let str = vm.current_irep.pool[b as usize].as_str().to_string();
-    let val = RObject::string(str);
-    vm.current_regs()[a as usize].replace(val.to_refcount_assigned());
-    Ok(())
+    op_loadl(vm, operand)
 }
 
 pub(crate) fn op_strcat(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
