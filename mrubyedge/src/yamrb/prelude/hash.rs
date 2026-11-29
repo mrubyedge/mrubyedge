@@ -39,13 +39,6 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
     mrb_define_cmethod(vm, hash_class.clone(), "size", Box::new(mrb_hash_size));
     mrb_define_cmethod(vm, hash_class.clone(), "length", Box::new(mrb_hash_size));
     mrb_define_cmethod(vm, hash_class.clone(), "count", Box::new(mrb_hash_size));
-    mrb_define_cmethod(vm, hash_class.clone(), "merge", Box::new(mrb_hash_merge));
-    mrb_define_cmethod(
-        vm,
-        hash_class.clone(),
-        "merge!",
-        Box::new(mrb_hash_merge_self),
-    );
     mrb_define_cmethod(vm, hash_class.clone(), "to_h", Box::new(mrb_hash_to_h));
     mrb_define_cmethod(vm, hash_class.clone(), "values", Box::new(mrb_hash_values));
     mrb_define_cmethod(
@@ -82,6 +75,15 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
     mrb_define_cmethod(vm, hash_class.clone(), "shift", Box::new(shift));
     mrb_define_cmethod(vm, hash_class.clone(), "each", Box::new(each));
     mrb_define_cmethod(vm, hash_class.clone(), "replace", Box::new(replace));
+    mrb_define_cmethod(vm, hash_class.clone(), "rehash", Box::new(rehash));
+    for name in ["merge", "merge!"] {
+        mrb_define_cmethod(
+            vm,
+            hash_class.clone(),
+            name,
+            Box::new(move |vm, args| merge(vm, args, name == "merge!")),
+        );
+    }
 }
 
 pub fn mrb_hash_new(_: &mut VM, _: &[Value]) -> ResultValue {
@@ -279,34 +281,6 @@ fn mrb_hash_values(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Er
 }
 
 // Hash#merge: Returns a new hash containing the contents of other_hash and the contents of self
-fn mrb_hash_merge(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this = vm.getself()?;
-    let other = &args[0];
-
-    let this_hash = match &this.value {
-        RValue::Hash(h) => h.borrow().clone(),
-        _ => {
-            return Err(Error::RuntimeError(
-                "Hash#merge must be called on a hash".to_string(),
-            ));
-        }
-    };
-
-    let other_hash = match &other.value {
-        RValue::Hash(h) => h,
-        _ => {
-            return Err(Error::ArgumentError("argument must be a hash".to_string()));
-        }
-    };
-
-    let mut result = this_hash;
-    for (key_hash, (key, value)) in other_hash.borrow().iter() {
-        result.insert(key_hash.clone(), (key.clone(), value.clone()));
-    }
-
-    Ok(RObject::ordered_hash(result).to_refcount_assigned())
-}
-
 // Hash#merge!: Adds the contents of other_hash to self (destructive)
 fn mrb_hash_merge_self(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
@@ -610,4 +584,53 @@ fn replace(vm: &mut VM, args: &[Value]) -> ResultValue {
     target.version = version.wrapping_add(1);
     drop(target);
     Ok(this)
+}
+
+fn rehash(vm: &mut VM, args: &[Value]) -> ResultValue {
+    arity(vm.native_args(args).len(), 0, 0)?;
+    let this = vm.getself()?;
+    this.check_frozen()?;
+    let h = table(&this)?;
+    let version = h.borrow().version;
+    let pairs: Vec<_> = h.borrow().values().cloned().collect();
+    let fresh = RObject::hash(RHashMap::default()).to_refcount_assigned();
+    for (k, v) in pairs {
+        put(vm, &fresh, k, v)?;
+        unchanged(h, version)?;
+    }
+    let mut next = std::mem::take(&mut *fresh.hash_borrow_mut()?);
+    let mut current = this.hash_borrow_mut()?;
+    next.default = current.default.clone();
+    next.default_proc = current.default_proc.clone();
+    next.version = version.wrapping_add(1);
+    *current = next;
+    drop(current);
+    Ok(this)
+}
+
+fn merge(vm: &mut VM, args: &[Value], inplace: bool) -> ResultValue {
+    let this = vm.getself()?;
+    let target = if inplace {
+        this
+    } else {
+        mrb_funcall(vm, Some(this), "dup", &[])?
+    };
+    target.check_frozen()?;
+    let block = vm.native_block.clone();
+    let keywords = vm.keyword_hash();
+    for other in vm.native_args(args).iter().chain(keywords.iter()) {
+        let pairs: Vec<_> = table(other)?.borrow().values().cloned().collect();
+        for (key, mut val) in pairs {
+            if let Some(block) = &block {
+                let h = table(&target)?;
+                let id = key_for(vm, h, &key)?;
+                let old = h.borrow().get(&id).cloned();
+                if let Some((_, old)) = old {
+                    val = mrb_call_block(vm, block.clone(), None, &[key.clone(), old, val], 0)?;
+                }
+            }
+            put(vm, &target, key, val)?;
+        }
+    }
+    Ok(target)
 }
