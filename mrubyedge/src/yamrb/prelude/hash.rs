@@ -1,26 +1,16 @@
-use super::collection::equal;
-use super::collection::nonrecursive;
-use super::module::arity;
-use crate::yamrb::helpers::mrb_call_block;
-use crate::yamrb::helpers::mrb_funcall;
-use crate::yamrb::value::HashPair;
-use crate::yamrb::value::OrderedHash;
-use crate::yamrb::value::ValueHasher;
-use std::cell::RefCell;
-use std::rc::Rc;
-
+use super::{
+    collection::{equal, nonrecursive},
+    module::{arity, mrb_include_module},
+};
 use crate::{
     Error,
     yamrb::{
-        helpers::{
-            mrb_call_block_breakable, mrb_call_inspect, mrb_define_class_cmethod,
-            mrb_define_cmethod,
-        },
-        prelude::module::mrb_include_module,
-        value::{RHashMap, RObject, RValue},
+        helpers::{mrb_call_block, mrb_call_block_breakable, mrb_define_cmethod, mrb_funcall},
+        value::{HashPair, OrderedHash, RHashMap, RObject, RValue, ValueHasher},
         vm::VM,
     },
 };
+use std::{cell::RefCell, rc::Rc};
 
 type Value = Rc<RObject>;
 type ResultValue = Result<Value, Error>;
@@ -28,31 +18,36 @@ type ResultValue = Result<Value, Error>;
 pub(crate) fn initialize_hash(vm: &mut VM) {
     let hash_class = vm.define_standard_class("Hash");
 
-    mrb_define_cmethod(vm, hash_class.clone(), "size", Box::new(mrb_hash_size));
-    mrb_define_cmethod(vm, hash_class.clone(), "length", Box::new(mrb_hash_size));
+    let methods: &[(&str, fn(&mut VM, &[Value]) -> ResultValue)] = &[
+        ("size", mrb_hash_size),
+        ("length", mrb_hash_size),
+        ("initialize", initialize),
+        ("[]", index),
+        ("[]=", store),
+        ("has_key?", has_key),
+        ("default", default),
+        ("default=", set_default),
+        ("default_proc", default_proc),
+        ("delete", delete),
+        ("clear", clear),
+        ("empty?", empty),
+        ("shift", shift),
+        ("each", each),
+        ("replace", replace),
+        ("rehash", rehash),
+        ("inspect", inspect),
+        ("to_s", inspect),
+        ("hash", hash_code),
+        ("__pat_values", pattern_values),
+        ("__except", except),
+    ];
+    for &(name, method) in methods {
+        mrb_define_cmethod(vm, hash_class.clone(), name, Box::new(method));
+    }
     mrb_define_cmethod(vm, hash_class.clone(), "count", Box::new(mrb_hash_size));
 
     let enumerable_module = vm.get_module_by_name("Enumerable");
     mrb_include_module(&hash_class, enumerable_module).expect("failed to include Enumerable");
-    mrb_define_cmethod(vm, hash_class.clone(), "initialize", Box::new(initialize));
-    mrb_define_cmethod(vm, hash_class.clone(), "[]", Box::new(index));
-    mrb_define_cmethod(vm, hash_class.clone(), "[]=", Box::new(store));
-    mrb_define_cmethod(vm, hash_class.clone(), "has_key?", Box::new(has_key));
-    mrb_define_cmethod(vm, hash_class.clone(), "default", Box::new(default));
-    mrb_define_cmethod(vm, hash_class.clone(), "default=", Box::new(set_default));
-    mrb_define_cmethod(
-        vm,
-        hash_class.clone(),
-        "default_proc",
-        Box::new(default_proc),
-    );
-    mrb_define_cmethod(vm, hash_class.clone(), "delete", Box::new(delete));
-    mrb_define_cmethod(vm, hash_class.clone(), "clear", Box::new(clear));
-    mrb_define_cmethod(vm, hash_class.clone(), "empty?", Box::new(empty));
-    mrb_define_cmethod(vm, hash_class.clone(), "shift", Box::new(shift));
-    mrb_define_cmethod(vm, hash_class.clone(), "each", Box::new(each));
-    mrb_define_cmethod(vm, hash_class.clone(), "replace", Box::new(replace));
-    mrb_define_cmethod(vm, hash_class.clone(), "rehash", Box::new(rehash));
     for name in ["merge", "merge!"] {
         mrb_define_cmethod(
             vm,
@@ -115,22 +110,14 @@ pub(crate) fn initialize_hash(vm: &mut VM) {
             Box::new(move |vm, args| compare(vm, args, name)),
         );
     }
-    mrb_define_cmethod(vm, hash_class.clone(), "inspect", Box::new(inspect));
-    mrb_define_cmethod(vm, hash_class.clone(), "to_s", Box::new(inspect));
-    mrb_define_cmethod(vm, hash_class.clone(), "hash", Box::new(hash_code));
-    mrb_define_cmethod(
-        vm,
-        hash_class.clone(),
-        "__pat_values",
-        Box::new(pattern_values),
-    );
-    mrb_define_cmethod(vm, hash_class.clone(), "__except", Box::new(except));
 }
 
 pub fn mrb_hash_new(_: &mut VM, _: &[Value]) -> ResultValue {
     Ok(RObject::hash(RHashMap::default()).to_refcount_assigned())
 }
 
+// The Rust embedding helpers have no VM to invoke key or default callbacks.
+// The interpreter uses the dynamic operations below for Ruby sends.
 pub fn mrb_hash_get_index(this: Value, key: Value) -> ResultValue {
     let h = table(&this)?.borrow();
     Ok(h.get(&key.as_hash_key()?)
@@ -220,18 +207,6 @@ fn mrb_hash_size(vm: &mut VM, args: &[Value]) -> ResultValue {
     ))
 }
 
-// Hash#clear: Removes all key-value pairs from the hash (destructive)
-// Hash#dup: Returns a shallow copy of the hash
-// Hash#empty?: Returns true if the hash contains no key-value pairs
-// Hash#has_key?: Returns true if the given key is present in the hash
-// Hash#has_value?: Returns true if the given value is present for some key in the hash
-// Hash#key: Returns the key of an occurrence of a given value
-// Hash#keys: Returns a new array populated with the keys from this hash
-// Hash#values: Returns a new array populated with the values from this hash
-// Hash#merge: Returns a new hash containing the contents of other_hash and the contents of self
-// Hash#merge!: Adds the contents of other_hash to self (destructive)
-// Hash#to_h: Returns self
-// Hash#flatten: Returns a new array that is a one-dimensional flattening of this hash
 // Converts the hash to an array of [key1, value1, key2, value2, ...]
 #[test]
 fn test_mrb_hash_size() {
@@ -307,6 +282,9 @@ fn unchanged(h: &RefCell<OrderedHash>, version: u64) -> Result<(), Error> {
     }
 }
 
+/// Resolve custom keys without borrowing the table across #hash or #eql?.
+/// Simple keys have a direct map entry. Ruby keys retain both the hash code
+/// from insertion and a distinct identity, so collisions keep both entries.
 fn key_for(vm: &mut VM, h: &RefCell<OrderedHash>, key: &Value) -> Result<ValueHasher, Error> {
     if let Ok(code) = key.as_hash_key() {
         return Ok(code);
