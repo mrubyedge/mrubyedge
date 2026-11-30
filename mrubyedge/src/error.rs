@@ -71,7 +71,7 @@ impl Error {
 
     pub fn is_instance_of(&self, other: Rc<RClass>) -> bool {
         matches!(
-            (self, other.sym_id.name.as_str()),
+            (self, &*other.sym_id.name),
             (Error::General, "StandardError")
                 | (Error::Internal(_), "InternalError")
                 | (Error::InvalidOpCode, "StandardError")
@@ -87,10 +87,10 @@ impl Error {
 
     pub fn is_a(&self, vm: &mut VM, other: Rc<RClass>) -> bool {
         let mut klass: Option<Rc<RClass>> = RClass::from_error(vm, self).into();
-        let target_klass_name = other.sym_id.name.as_str();
+        let target_klass_name = &*other.sym_id.name;
 
         while let Some(k) = klass {
-            if k.sym_id.name.as_str() == target_klass_name {
+            if &*k.sym_id.name == target_klass_name {
                 return true;
             }
             klass = k.super_class.clone();

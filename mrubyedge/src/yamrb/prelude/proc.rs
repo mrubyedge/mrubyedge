@@ -30,7 +30,7 @@ pub fn mrb_proc_call(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
         .expect("empty breadcrumb on call");
     let new_breadcrumb = Rc::new(Breadcrumb {
         upper: cur.upper.clone(),
-        caller: Some("Proc#call".to_string()),
+        caller: Some("Proc#call".into()),
         event: "_proc_call_via_method",
         return_reg: cur.return_reg,
     });

@@ -64,7 +64,7 @@ pub enum ValueHasher {
     Bool(bool),
     Integer(i64),
     Float(Vec<u8>),
-    Symbol(String),
+    Symbol(u32),
     String(Vec<u8>),
     Class(String),
 }
@@ -75,7 +75,7 @@ pub enum ValueEquality {
     Bool(bool),
     Integer(i64),
     Float(f64),
-    Symbol(String),
+    Symbol(u32),
     String(Vec<u8>),
     Class(String),
     Range(Box<ValueEquality>, Box<ValueEquality>, bool),
@@ -274,10 +274,31 @@ impl RObject {
         RObject {
             tt: RType::Symbol,
             value: RValue::Symbol(sym),
-            object_id: 2.into(), // TODO: calc the same id for the same symbol
+            object_id: 2.into(),
             singleton_class: RefCell::new(None),
             ivar: RefCell::new(IvarMap::new()),
         }
+    }
+
+    /// Flyweight symbol object for an interned symbol: one instance per id
+    /// per VM, so identity and ivars behave like a single object.
+    pub fn symbol_rc(sym: RSym) -> Rc<Self> {
+        let id = sym.id as usize;
+        SYMBOLS.with(|s| {
+            let mut s = s.borrow_mut();
+            if let Some(obj) = &s.objects[id] {
+                return obj.clone();
+            }
+            let obj = Rc::new(RObject {
+                tt: RType::Symbol,
+                value: RValue::Symbol(sym),
+                object_id: symbol_object_id(id as u32).into(),
+                singleton_class: RefCell::new(None),
+                ivar: RefCell::new(IvarMap::new()),
+            });
+            s.objects[id] = Some(obj.clone());
+            obj
+        })
     }
 
     pub fn integer(n: i64) -> Self {
@@ -501,9 +522,13 @@ impl RObject {
     }
 
     /// MRI immediates share one instance per value, so they must never
-    /// carry per-instance state (singleton class).
+    /// carry per-instance state (singleton class). Symbols are interned to a
+    /// single object per name, and are frozen like in MRI.
     pub fn is_immediate(&self) -> bool {
-        matches!(self.tt, RType::Nil | RType::Bool | RType::Integer)
+        matches!(
+            self.tt,
+            RType::Nil | RType::Bool | RType::Integer | RType::Symbol
+        )
     }
 
     pub fn is_main(&self) -> bool {
@@ -512,8 +537,22 @@ impl RObject {
 
     /// Stores an ivar. `key` may be an already-shared `Rc<str>` (zero copy,
     /// used by the attr_accessor hot path) or a plain `&str` (copied once).
-    pub fn set_ivar(&self, key: impl Into<Rc<str>>, value: Rc<RObject>) {
+    /// Symbols are frozen: they carry no ivars, as in MRI.
+    pub fn set_ivar(&self, key: impl Into<Rc<str>>, value: Rc<RObject>) -> Result<(), Error> {
+        self.check_frozen_ivar()?;
         self.ivar.borrow_mut().insert(key.into(), value);
+        Ok(())
+    }
+
+    /// Rejects ivar writes on frozen immediates (symbols).
+    fn check_frozen_ivar(&self) -> Result<(), Error> {
+        if matches!(self.tt, RType::Symbol) {
+            return Err(Error::TaggedError(
+                "FrozenError".to_string(),
+                "can't modify frozen Symbol".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn get_ivar(&self, key: &str) -> Rc<RObject> {
@@ -536,8 +575,15 @@ impl RObject {
 
     /// Ivar write with a caller-supplied FNV-1a hash of `key`; see
     /// [`Self::get_ivar_hashed`].
-    pub fn set_ivar_hashed(&self, key: Rc<str>, hash: u64, value: Rc<RObject>) {
+    pub fn set_ivar_hashed(
+        &self,
+        key: Rc<str>,
+        hash: u64,
+        value: Rc<RObject>,
+    ) -> Result<(), Error> {
+        self.check_frozen_ivar()?;
         self.ivar.borrow_mut().insert_hashed(key, hash, value);
+        Ok(())
     }
 
     // TODO: implment Object#hash
@@ -546,9 +592,9 @@ impl RObject {
             RValue::Bool(b) => Ok(ValueHasher::Bool(*b)),
             RValue::Integer(i) => Ok(ValueHasher::Integer(*i)),
             RValue::Float(f) => Ok(ValueHasher::Float(f.to_be_bytes().to_vec())),
-            RValue::Symbol(s) => Ok(ValueHasher::Symbol(s.name.clone())),
+            RValue::Symbol(s) => Ok(ValueHasher::Symbol(s.id)),
             RValue::String(s, _) => Ok(ValueHasher::String(s.borrow().clone())),
-            RValue::Class(c) => Ok(ValueHasher::Class(c.sym_id.name.clone())),
+            RValue::Class(c) => Ok(ValueHasher::Class(c.sym_id.name.to_string())),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -558,9 +604,9 @@ impl RObject {
             RValue::Bool(b) => ValueEquality::Bool(*b),
             RValue::Integer(i) => ValueEquality::Integer(*i),
             RValue::Float(f) => ValueEquality::Float(*f),
-            RValue::Symbol(s) => ValueEquality::Symbol(s.name.clone()),
+            RValue::Symbol(s) => ValueEquality::Symbol(s.id),
             RValue::String(s, _) => ValueEquality::String(s.borrow().clone()),
-            RValue::Class(c) => ValueEquality::Class(c.sym_id.name.clone()),
+            RValue::Class(c) => ValueEquality::Class(c.sym_id.name.to_string()),
             RValue::Range(s, e, ex) => {
                 ValueEquality::Range(Box::new(s.as_eq_value()), Box::new(e.as_eq_value()), *ex)
             }
@@ -1035,7 +1081,7 @@ impl TryFrom<&RObject> for String {
     fn try_from(value: &RObject) -> Result<Self, Self::Error> {
         match &value.value {
             RValue::String(s, _) => Ok(String::from_utf8_lossy(&s.borrow()).to_string()),
-            RValue::Symbol(sym) => Ok(sym.name.clone()),
+            RValue::Symbol(sym) => Ok(sym.name.to_string()),
             v => Ok(format!("{:?}", v)),
         }
     }
@@ -1438,23 +1484,91 @@ pub struct RProc {
 
 /// Native Rust callable used to implement Ruby methods in the VM.
 pub type RFn = Box<dyn Fn(&mut VM, &[Rc<RObject>]) -> Result<Rc<RObject>, Error>>;
+
+/// Symbol interning state, per thread like the shared immediates: ids are
+/// stable for the thread's lifetime, names are stored once, and the symbol
+/// objects are flyweights rebuilt for every VM (a previous VM may have
+/// written ivars or a singleton class onto them).
+#[derive(Default)]
+struct SymbolInterner {
+    ids: RHashMap<Rc<str>, u32>,
+    names: Vec<Rc<str>>,
+    objects: Vec<Option<Rc<RObject>>>,
+}
+
+thread_local! {
+    static SYMBOLS: RefCell<SymbolInterner> = RefCell::new(SymbolInterner::default());
+}
+
+/// Interns a symbol name, returning its stable id and the shared name.
+fn intern_shared(name: &str) -> (u32, Rc<str>) {
+    SYMBOLS.with(|s| {
+        let mut s = s.borrow_mut();
+        if let Some(id) = s.ids.get(name) {
+            return (*id, s.names[*id as usize].clone());
+        }
+        let id = s.names.len() as u32;
+        let shared: Rc<str> = Rc::from(name);
+        s.ids.insert(shared.clone(), id);
+        s.names.push(shared.clone());
+        s.objects.push(None);
+        (id, shared)
+    })
+}
+
+/// Stable id for a symbol name.
+pub fn intern_symbol(name: &str) -> u32 {
+    intern_shared(name).0
+}
+
+/// Runs `f` with the name of an interned symbol.
+pub fn with_symbol_name<R>(id: u32, f: impl FnOnce(&str) -> R) -> R {
+    SYMBOLS.with(|s| f(&s.borrow().names[id as usize]))
+}
+
+/// Shared name of an interned symbol.
+pub fn symbol_name(id: u32) -> Rc<str> {
+    SYMBOLS.with(|s| s.borrow().names[id as usize].clone())
+}
+
+/// object_id for symbols: a fixed high range keyed by the interned id, so the
+/// same symbol always reports the same id across VMs.
+fn symbol_object_id(id: u32) -> u64 {
+    0x1000_0000_0000_0000 + id as u64
+}
+
 /// Interned symbol name used across the VM to identify methods and constants.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct RSym {
-    pub name: String,
+    pub name: Rc<str>,
+    pub id: u32,
 }
 
 impl RSym {
     pub fn new(name: String) -> Self {
-        Self { name }
+        let (id, name) = intern_shared(&name);
+        Self { name, id }
+    }
+}
+
+impl PartialEq for RSym {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for RSym {}
+
+impl std::hash::Hash for RSym {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
     }
 }
 
 impl From<&'static str> for RSym {
     fn from(value: &'static str) -> Self {
-        Self {
-            name: value.to_string(),
-        }
+        let (id, name) = intern_shared(value);
+        Self { name, id }
     }
 }
 
