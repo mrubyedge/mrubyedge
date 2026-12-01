@@ -220,7 +220,7 @@ pub fn mrb_object_is_equal(vm: &mut VM, lhs: Rc<RObject>, rhs: Rc<RObject>) -> R
         return structural();
     }
     if let Some((owner, _method)) = resolve_method(&lhs.get_class(vm), "==")
-        && owner.sym_id.name != "Object"
+        && &*owner.sym_id.name != "Object"
         && let Ok(r) = mrb_funcall(vm, Some(lhs.clone()), "==", std::slice::from_ref(&rhs))
     {
         return r;
@@ -557,16 +557,16 @@ fn test_mrb_object_is_equal() {
         .expect("must return bool");
     assert!(!ret);
 
-    let lhs = RObject::symbol("some".into()).to_refcount_assigned();
-    let rhs = RObject::symbol("some".into()).to_refcount_assigned();
+    let lhs = RObject::symbol_rc("some".into());
+    let rhs = RObject::symbol_rc("some".into());
     let ret: bool = mrb_object_is_equal(&mut vm, lhs, rhs)
         .as_ref()
         .try_into()
         .expect("must return bool");
     assert!(ret);
 
-    let lhs = RObject::symbol("some".into()).to_refcount_assigned();
-    let rhs = RObject::symbol("other".into()).to_refcount_assigned();
+    let lhs = RObject::symbol_rc("some".into());
+    let rhs = RObject::symbol_rc("other".into());
     let ret: bool = mrb_object_is_equal(&mut vm, lhs, rhs)
         .as_ref()
         .try_into()
@@ -761,13 +761,13 @@ fn test_mrb_object_is_equal_hash() {
     let lhs = RObject::hash(RHashMap::default()).to_refcount_assigned();
     mrb_hash_set_index(
         lhs.clone(),
-        RObject::symbol("key1".into()).to_refcount_assigned(),
+        RObject::symbol_rc("key1".into()),
         RObject::integer(1).to_refcount_assigned(),
     )
     .expect("set index failed");
     mrb_hash_set_index(
         lhs.clone(),
-        RObject::symbol("key2".into()).to_refcount_assigned(),
+        RObject::symbol_rc("key2".into()),
         RObject::integer(2).to_refcount_assigned(),
     )
     .expect("set index failed");
@@ -775,13 +775,13 @@ fn test_mrb_object_is_equal_hash() {
     let rhs = RObject::hash(RHashMap::default()).to_refcount_assigned();
     mrb_hash_set_index(
         rhs.clone(),
-        RObject::symbol("key2".into()).to_refcount_assigned(),
+        RObject::symbol_rc("key2".into()),
         RObject::integer(2).to_refcount_assigned(),
     )
     .expect("set index failed");
     mrb_hash_set_index(
         rhs.clone(),
-        RObject::symbol("key1".into()).to_refcount_assigned(),
+        RObject::symbol_rc("key1".into()),
         RObject::integer(1).to_refcount_assigned(),
     )
     .expect("set index failed");
@@ -795,13 +795,13 @@ fn test_mrb_object_is_equal_hash() {
     let lhs = RObject::hash(RHashMap::default()).to_refcount_assigned();
     mrb_hash_set_index(
         lhs.clone(),
-        RObject::symbol("key1".into()).to_refcount_assigned(),
+        RObject::symbol_rc("key1".into()),
         RObject::integer(1).to_refcount_assigned(),
     )
     .expect("set index failed");
     mrb_hash_set_index(
         lhs.clone(),
-        RObject::symbol("key2".into()).to_refcount_assigned(),
+        RObject::symbol_rc("key2".into()),
         RObject::integer(2).to_refcount_assigned(),
     )
     .expect("set index failed");
@@ -809,13 +809,13 @@ fn test_mrb_object_is_equal_hash() {
     let rhs = RObject::hash(RHashMap::default()).to_refcount_assigned();
     mrb_hash_set_index(
         rhs.clone(),
-        RObject::symbol("key2".into()).to_refcount_assigned(),
+        RObject::symbol_rc("key2".into()),
         RObject::integer(2).to_refcount_assigned(),
     )
     .expect("set index failed");
     mrb_hash_set_index(
         rhs.clone(),
-        RObject::symbol("key1".into()).to_refcount_assigned(),
+        RObject::symbol_rc("key1".into()),
         RObject::integer(3).to_refcount_assigned(),
     )
     .expect("set index failed");
@@ -829,13 +829,13 @@ fn test_mrb_object_is_equal_hash() {
     let lhs = RObject::hash(RHashMap::default()).to_refcount_assigned();
     mrb_hash_set_index(
         lhs.clone(),
-        RObject::symbol("key1".into()).to_refcount_assigned(),
+        RObject::symbol_rc("key1".into()),
         RObject::integer(1).to_refcount_assigned(),
     )
     .expect("set index failed");
     mrb_hash_set_index(
         lhs.clone(),
-        RObject::symbol("key2".into()).to_refcount_assigned(),
+        RObject::symbol_rc("key2".into()),
         RObject::integer(2).to_refcount_assigned(),
     )
     .expect("set index failed");
@@ -843,13 +843,13 @@ fn test_mrb_object_is_equal_hash() {
     let rhs = RObject::hash(RHashMap::default()).to_refcount_assigned();
     mrb_hash_set_index(
         rhs.clone(),
-        RObject::symbol("key2".into()).to_refcount_assigned(),
+        RObject::symbol_rc("key2".into()),
         RObject::integer(2).to_refcount_assigned(),
     )
     .expect("set index failed");
     mrb_hash_set_index(
         rhs.clone(),
-        RObject::symbol("key1-b".into()).to_refcount_assigned(),
+        RObject::symbol_rc("key1-b".into()),
         RObject::integer(1).to_refcount_assigned(),
     )
     .expect("set index failed");

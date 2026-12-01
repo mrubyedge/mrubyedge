@@ -82,7 +82,7 @@ fn mrb_class_attr_reader(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
     for arg in args.iter() {
         match arg.value {
             RValue::Symbol(ref sym) => {
-                let sym_id: &'static str = sym.name.clone().leak();
+                let sym_id: &'static str = Box::leak(sym.name.to_string().into_boxed_str());
                 // Shared key and FNV hash built once; the closure (cold path)
                 // and the send-site inline path (warm) both reuse them.
                 let key: Rc<str> = format!("@{}", sym_id).into();
@@ -124,7 +124,7 @@ fn mrb_class_attr_writer(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
     for arg in args.iter() {
         match arg.value {
             RValue::Symbol(ref sym) => {
-                let sym_id: &'static str = sym.name.clone().leak();
+                let sym_id: &'static str = Box::leak(sym.name.to_string().into_boxed_str());
                 // Shared Rc<str> key and FNV hash built once; the closure
                 // (cold path) and the send-site inline path (warm) both reuse
                 // them.
@@ -138,7 +138,7 @@ fn mrb_class_attr_writer(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
                 let method = move |vm: &mut VM, args: &[Rc<RObject>]| {
                     let this = vm.getself()?;
                     let value = args[0].clone();
-                    this.set_ivar_hashed(key.clone(), hash, value.clone());
+                    this.set_ivar_hashed(key.clone(), hash, value.clone())?;
                     Ok(value)
                 };
                 let sym_id = format!("{}=", sym_id);
@@ -199,7 +199,7 @@ fn test_class_attr_accessor() {
 
     let mut vm = VM::empty();
     let class = vm.define_class("Test", None, None);
-    let args = vec![RObject::symbol("foo".into()).to_refcount_assigned()];
+    let args = vec![RObject::symbol_rc("foo".into())];
     let classobj = RObject::class(class.clone(), &mut vm);
     vm.current_regs()[0].replace(classobj.clone());
     mrb_class_attr_acceccor(&mut vm, &args).expect("mrb_class_attr_acceccor failed");
