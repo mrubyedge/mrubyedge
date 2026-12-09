@@ -13,9 +13,9 @@ use simple_endian::{u16be, u32be};
 
 #[derive(Debug, Clone)]
 pub enum PoolValue {
-    Str(CString),    // IREP_TT_STR = 0 (need free)
+    Str(Vec<u8>),    // IREP_TT_STR = 0 (need free)
     Int32(i32),      // IREP_TT_INT32 = 1
-    SStr(CString),   // IREP_TT_SSTR = 2 (static)
+    SStr(Vec<u8>),   // IREP_TT_SSTR = 2 (static)
     Int64(i64),      // IREP_TT_INT64 = 3
     Float(f64),      // IREP_TT_FLOAT = 5
     BigInt(Vec<u8>), // IREP_TT_BIGINT = 7 (not yet fully supported)
@@ -207,15 +207,21 @@ pub fn section_irep_1(head: &[u8]) -> Result<(usize, SectionIrepHeader, Vec<Irep
             let typ = head[cur];
             cur += 1;
             match typ {
-                0 => {
-                    // IREP_TT_STR: String (need free)
-                    let data = &head[cur..cur + 2];
-                    let strlen = be16_to_u16([data[0], data[1]]) as usize + 1;
+                0 | 2 => {
+                    // The trailing terminator is framing. NUL and non-UTF-8 bytes
+                    // inside the length-delimited literal are Ruby string data.
+                    let len = u16_at(head, cur)? as usize;
                     cur += 2;
-                    let strval = CStr::from_bytes_with_nul(&head[cur..cur + strlen])
-                        .or(Err(Error::InvalidFormat))?;
-                    pool.push(PoolValue::Str(strval.to_owned()));
-                    cur += strlen;
+                    let bytes = head.get(cur..cur + len).ok_or(Error::TooShort)?.to_vec();
+                    if head.get(cur + len) != Some(&0) {
+                        return Err(Error::InvalidFormat);
+                    }
+                    pool.push(if typ == 0 {
+                        PoolValue::Str(bytes)
+                    } else {
+                        PoolValue::SStr(bytes)
+                    });
+                    cur += len + 1;
                 }
                 1 => {
                     // IREP_TT_INT32: 32-bit integer
@@ -226,22 +232,12 @@ pub fn section_irep_1(head: &[u8]) -> Result<(usize, SectionIrepHeader, Vec<Irep
                     pool.push(PoolValue::Int32(intval));
                     cur += 4;
                 }
-                2 => {
-                    // IREP_TT_SSTR: Static string
-                    let data = &head[cur..cur + 2];
-                    let strlen = be16_to_u16([data[0], data[1]]) as usize + 1;
-                    cur += 2;
-                    let strval = CStr::from_bytes_with_nul(&head[cur..cur + strlen])
-                        .or(Err(Error::InvalidFormat))?;
-                    pool.push(PoolValue::SStr(strval.to_owned()));
-                    cur += strlen;
-                }
                 3 => {
                     // IREP_TT_INT64: 64-bit integer
                     let data = &head[cur..cur + 8];
                     let mut bytes = [0u8; 8];
                     bytes.copy_from_slice(data);
-                    let intval = i64::from_le_bytes(bytes);
+                    let intval = i64::from_be_bytes(bytes);
                     pool.push(PoolValue::Int64(intval));
                     cur += 8;
                 }

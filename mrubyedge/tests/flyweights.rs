@@ -5,27 +5,32 @@ use helpers::*;
 
 #[test]
 fn flyweights_reset_between_vms_on_the_same_thread() {
-    // VM 1 plants state on the shared immediates: @leak on nil via a
-    // NilClass method (op_setiv with self = the shared nil instance) and
-    // @mark on a small integer.
+    use mrubyedge::yamrb::value::RObject;
+    // Ruby-level ivar assignments to immediates raise FrozenError. Embedders
+    // can still attach state to their shared Rust wrappers for a VM's lifetime.
     let code1 = r#"
     class NilClass
-      def plant
-        @leak = 1
-      end
+      def plant; @leak = 1; end
     end
     class Integer
-      def plant
-        @mark = 2
+      def plant; @mark = 2; end
+    end
+    [nil, 7].map do |value|
+      begin
+        value.plant
+        false
+      rescue FrozenError
+        true
       end
     end
-    nil.plant
-    7.plant
     "#;
     let binary1 = mrbc_compile("flyweight_plant", code1);
     let mut rite1 = mrubyedge::rite::load(&binary1).unwrap();
     let mut vm1 = mrubyedge::yamrb::vm::VM::open(&mut rite1);
-    vm1.run().unwrap();
+    let checks = vm1.run().unwrap().as_vec_owned().unwrap();
+    assert!(checks.iter().all(|v| v.is_truthy()));
+    RObject::nil_rc().set_ivar("@leak", RObject::integer_rc(1));
+    RObject::integer_rc(7).set_ivar("@mark", RObject::integer_rc(2));
 
     // VM 2 runs on the same thread and must not see either value.
     let code2 = r#"

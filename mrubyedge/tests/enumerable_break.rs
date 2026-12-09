@@ -3,6 +3,53 @@ extern crate mrubyedge;
 mod helpers;
 use helpers::*;
 
+#[test]
+fn custom_each_preserves_yield_arity_and_forwarded_breaks() {
+    let binary = mrbc_compile(
+        "enum_yield_arity",
+        r#"
+      class MultiYield
+        include Enumerable
+        def each
+          yield
+          yield 1, 2
+        end
+      end
+      def relay(enum, &block)
+        enum.map(&block)
+        :continued
+      end
+      def relay_sort(enum, &block)
+        enum.sort_by(&block)
+        :continued
+      end
+      stream = MultiYield.new
+      raise "entries" unless stream.to_a == [nil, [1, 2]]
+      raise "collect" unless stream.collect { |*v| v } == [[], [1, 2]]
+      raise "select" unless stream.select { |*v| v.length == 2 } == [[1, 2]]
+      raise "find" unless stream.find { |a, b| b == 2 } == [1, 2]
+      raise "partition" unless stream.partition { |*v| v.empty? } == [[nil], [[1, 2]]]
+      raise "count" unless stream.count([1, 2]) == 1
+      raise "inject" unless [1, 2, 3].inject(:+) == 6
+      raise "sum" unless stream.sum { |*v| v.length } == 2
+      raise "forwarded break" unless relay(stream) { |*v| break :left if v.length == 2 } == :left
+      raise "forwarded sort break" unless relay_sort([1, 2]) { |v| break :left if v == 2; v } == :left
+      ary = [1, 2, 3]
+      raise "partial map!" unless (ary.map! { |n| break :done if n == 2; n * 10 }) == :done && ary == [10, 2, 3]
+      raise "explicit nil block" unless [].push(&nil) == []
+      begin
+        [1].each(:ignored) { }
+        raise "each accepted an argument"
+      rescue ArgumentError
+      end
+      true
+    "#,
+    );
+    let mut rite = mrubyedge::rite::load(&binary).unwrap();
+    let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
+    assert!(vm.run().unwrap().is_truthy());
+}
+
 // Every Enumerable builtin that yields a block returns the break value,
 // discarding any partial accumulation (Ruby semantics).
 
