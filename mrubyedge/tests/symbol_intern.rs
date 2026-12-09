@@ -47,6 +47,16 @@ fn symbol_names_roundtrip() {
 }
 
 #[test]
+fn symbol_constructors_agree_on_object_id() {
+    use mrubyedge::yamrb::value::RObject;
+    let alpha = RObject::symbol("alpha".into());
+    let beta = RObject::symbol("beta".into());
+    let shared = RObject::symbol_rc("alpha".into());
+    assert_ne!(alpha.object_id.get(), beta.object_id.get());
+    assert_eq!(alpha.object_id.get(), shared.object_id.get());
+}
+
+#[test]
 fn symbol_identity_and_object_id() {
     let code = r#"
     def test_main

@@ -273,15 +273,14 @@ impl RObject {
     pub fn symbol(sym: RSym) -> Self {
         RObject {
             tt: RType::Symbol,
+            object_id: symbol_object_id(sym.id).into(),
             value: RValue::Symbol(sym),
-            object_id: 2.into(),
             singleton_class: RefCell::new(None),
             ivar: RefCell::new(IvarMap::new()),
         }
     }
 
-    /// Flyweight symbol object for an interned symbol: one instance per id
-    /// per VM, so identity and ivars behave like a single object.
+    /// Shared symbol object, one instance per interned id per thread.
     pub fn symbol_rc(sym: RSym) -> Rc<Self> {
         let id = sym.id as usize;
         SYMBOLS.with(|s| {
@@ -289,13 +288,7 @@ impl RObject {
             if let Some(obj) = &s.objects[id] {
                 return obj.clone();
             }
-            let obj = Rc::new(RObject {
-                tt: RType::Symbol,
-                value: RValue::Symbol(sym),
-                object_id: symbol_object_id(id as u32).into(),
-                singleton_class: RefCell::new(None),
-                ivar: RefCell::new(IvarMap::new()),
-            });
+            let obj = Rc::new(Self::symbol(sym));
             s.objects[id] = Some(obj.clone());
             obj
         })
