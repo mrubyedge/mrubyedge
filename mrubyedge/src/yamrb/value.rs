@@ -1516,7 +1516,8 @@ pub fn intern_symbol(name: &str) -> u32 {
 
 /// Runs `f` with the name of an interned symbol.
 pub fn with_symbol_name<R>(id: u32, f: impl FnOnce(&str) -> R) -> R {
-    SYMBOLS.with(|s| f(&s.borrow().names[id as usize]))
+    // Release the interner borrow before the callback can intern more names.
+    f(&symbol_name(id))
 }
 
 /// Shared name of an interned symbol.

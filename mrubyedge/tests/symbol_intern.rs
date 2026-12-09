@@ -47,6 +47,13 @@ fn symbol_names_roundtrip() {
 }
 
 #[test]
+fn symbol_name_callback_can_intern_symbols() {
+    use mrubyedge::yamrb::value::{intern_symbol, with_symbol_name};
+    let id = intern_symbol("alpha");
+    assert_eq!(with_symbol_name(id, intern_symbol), id);
+}
+
+#[test]
 fn symbol_constructors_agree_on_object_id() {
     use mrubyedge::yamrb::value::RObject;
     let alpha = RObject::symbol("alpha".into());
