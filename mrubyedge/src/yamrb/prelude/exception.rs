@@ -12,7 +12,9 @@ pub(crate) fn initialize_exception(vm: &mut VM) {
     // fill in ruby's standard exceptions:
     let std_exp_class: Rc<RClass> =
         vm.define_standard_class_with_superclass("StandardError", exp_class.clone());
-    let _ = vm.define_standard_class_with_superclass("RuntimeError", std_exp_class.clone());
+    let runtime_error =
+        vm.define_standard_class_with_superclass("RuntimeError", std_exp_class.clone());
+    let _ = vm.define_standard_class_with_superclass("FrozenError", runtime_error);
     let _ = vm.define_standard_class_with_superclass("TypeError", std_exp_class.clone());
     let _ = vm.define_standard_class_with_superclass("ArgumentError", std_exp_class.clone());
     let _ = vm.define_standard_class_with_superclass("LocalJumpError", std_exp_class.clone());

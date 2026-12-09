@@ -122,6 +122,30 @@ fn symbols_are_frozen() {
 }
 
 #[test]
+fn symbol_ivar_write_raises_frozen_error() {
+    let code = r#"
+    class Symbol
+      def mutate
+        @x = 1
+      end
+    end
+
+    def test_main
+      begin
+        :alpha.mutate
+        [false, false]
+      rescue FrozenError => e
+        [e.class == FrozenError, e.is_a?(RuntimeError)]
+      end
+    end
+    "#;
+    let arr = run_vec(code, "sym_frozen_error");
+    let frozen: bool = arr[0].as_ref().try_into().unwrap();
+    let runtime: bool = arr[1].as_ref().try_into().unwrap();
+    assert!(frozen && runtime);
+}
+
+#[test]
 fn symbols_work_as_hash_keys() {
     let code = r#"
     def test_main
