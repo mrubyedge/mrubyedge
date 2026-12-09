@@ -87,7 +87,9 @@ pub(crate) fn initialize_rand(vm: &mut VM) {
 
     let default_rng = mrb_random_new(vm, &[]).expect("failed to generate default rng");
     let random_singleton_instance = RObject::class(random_class, vm);
-    random_singleton_instance.set_ivar(DEFAULT_RNG_KEY, default_rng);
+    random_singleton_instance
+        .set_ivar(DEFAULT_RNG_KEY, default_rng)
+        .expect("random singleton is not frozen");
 }
 
 fn get_rng_singleton(vm: &mut VM) -> Rc<RObject> {
@@ -150,7 +152,9 @@ fn mrb_random_class_srand(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObjec
     };
     let new_rng = mrb_random_new(vm, &[RObject::integer_rc(seed as i64)])?;
     let random_singleton = get_rng_singleton(vm);
-    random_singleton.set_ivar(DEFAULT_RNG_KEY, new_rng);
+    random_singleton
+        .set_ivar(DEFAULT_RNG_KEY, new_rng)
+        .expect("random singleton is not frozen");
 
     Ok(old_seed)
 }

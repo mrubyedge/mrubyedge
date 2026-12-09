@@ -643,7 +643,7 @@ pub(crate) fn op_loadineg(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 pub(crate) fn op_loadsym(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
     let val = vm.current_irep.syms[b as usize].clone();
-    vm.current_regs()[a as usize].replace(Rc::new(RObject::symbol(val)));
+    vm.current_regs()[a as usize].replace(RObject::symbol_rc(val));
     Ok(())
 }
 
@@ -676,7 +676,7 @@ pub(crate) fn op_getgv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
     let val = vm.current_irep.syms[b as usize].clone();
     // Ruby reads a global that was never assigned as nil.
-    let val = match vm.globals.get(&val.name) {
+    let val = match vm.globals.get(&*val.name) {
         Some(val) => val.clone(),
         None => RObject::nil_rc(),
     };
@@ -688,7 +688,7 @@ pub(crate) fn op_setgv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
     let val = vm.get_current_regs_cloned(a as usize)?;
     let sym = vm.current_irep.syms[b as usize].clone();
-    vm.globals.insert(sym.name.clone(), val);
+    vm.globals.insert(sym.name.to_string(), val);
     Ok(())
 }
 
@@ -705,7 +705,7 @@ pub(crate) fn op_setiv(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let this = vm.getself()?;
     let val = vm.get_current_regs_cloned(a as usize)?;
     let key = vm.current_irep.syms[b as usize].name.clone();
-    this.set_ivar(key.as_str(), val.clone());
+    this.set_ivar(key.clone(), val.clone())?;
     Ok(())
 }
 
@@ -818,18 +818,18 @@ pub(crate) fn op_getconst(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let mut resolved: Option<Rc<RObject>> = None;
     let mut current = ns.clone();
     while let Some(cur) = current.clone() {
-        if let Some(val) = cur.consts.borrow().get(&name).cloned() {
+        if let Some(val) = cur.consts.borrow().get(&*name).cloned() {
             resolved = Some(val);
             break;
         }
         current = cur.parent.borrow().clone();
     }
     if resolved.is_none()
-        && let Some(val) = vm.consts.get(&name).cloned()
+        && let Some(val) = vm.consts.get(&*name).cloned()
     {
         resolved = Some(val);
     }
-    let value = resolved.ok_or_else(|| Error::NameError(name))?;
+    let value = resolved.ok_or_else(|| Error::NameError(name.to_string()))?;
 
     let mut caches = vm.current_irep.const_cache.borrow_mut();
     if caches.len() <= site {
@@ -853,14 +853,18 @@ pub(crate) fn op_setconst(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     vm.bump_const_version();
     match current_namespace(vm) {
         Some(ns) => {
-            ns.consts.borrow_mut().insert(name, val);
+            ns.consts.borrow_mut().insert(name.to_string(), val);
         }
         None => {
             // Top-level constants also live in Object's table (define_class/
             // define_module mirror there); keep both in sync so reads through
             // the class of self agree.
-            vm.consts.insert(name.clone(), val.clone());
-            vm.object_class.module.consts.borrow_mut().insert(name, val);
+            vm.consts.insert(name.to_string(), val.clone());
+            vm.object_class
+                .module
+                .consts
+                .borrow_mut()
+                .insert(name.to_string(), val);
         }
     }
     Ok(())
@@ -877,14 +881,14 @@ pub(crate) fn op_getmcnst(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     };
 
     while let Some(current) = module.clone() {
-        if let Some(val) = current.consts.borrow().get(&name).cloned() {
+        if let Some(val) = current.consts.borrow().get(&*name).cloned() {
             vm.current_regs()[a as usize].replace(val);
             return Ok(());
         }
         module = current.parent.borrow().clone();
     }
 
-    Err(Error::NameError(name.clone()))
+    Err(Error::NameError(name.to_string()))
 }
 
 // Operand layout is value in R[a], module in R[a+1]
@@ -899,10 +903,14 @@ pub(crate) fn op_setmcnst(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     vm.bump_const_version();
     match &module.value {
         RValue::Class(klass) => {
-            klass.module.consts.borrow_mut().insert(name, value);
+            klass
+                .module
+                .consts
+                .borrow_mut()
+                .insert(name.to_string(), value);
         }
         RValue::Module(module) => {
-            module.consts.borrow_mut().insert(name, value);
+            module.consts.borrow_mut().insert(name.to_string(), value);
         }
         _ => {
             return Err(Error::TypeMismatch);
@@ -1357,7 +1365,13 @@ fn try_inline_attr(
     } else if attr.setter && n == 1 {
         match vm.get_current_regs_cloned(a + 1) {
             Ok(value) => {
-                recv.set_ivar_hashed(attr.key.clone(), attr.hash, value.clone());
+                if recv
+                    .set_ivar_hashed(attr.key.clone(), attr.hash, value.clone())
+                    .is_err()
+                {
+                    // Frozen receiver: the closure raises the same error.
+                    return false;
+                }
                 for i in (a + 1)..block_index {
                     vm.current_regs()[i].take();
                 }
@@ -1408,7 +1422,7 @@ pub(crate) fn do_op_send_with_id(
     let mut n: usize = (c & 0x0f) as usize;
     let k: usize = (c >> 4) as usize;
 
-    if &method_id.name == "__debug__vm_info" {
+    if &*method_id.name == "__debug__vm_info" {
         // Special debug method to dump VM info
         vm.debug_dump_to_stdout(32);
         vm.current_regs()[a as usize].replace(RObject::nil_rc());
@@ -1643,7 +1657,7 @@ pub(crate) fn do_op_send_with_id(
 }
 
 fn unshift_method_name(vm: &mut VM, method_id: &RSym, a: usize, total_args: usize) {
-    let method_name = RObject::symbol(method_id.clone()).to_refcount_assigned();
+    let method_name = RObject::symbol_rc(method_id.clone());
     for i in (a + 1..=a + total_args).rev() {
         let val = vm.current_regs().get(i).and_then(|r| r.as_ref().cloned());
         val.as_ref().cloned().map(|v| mrb_call_inspect(vm, v));
@@ -1900,7 +1914,7 @@ pub(crate) fn op_super(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let new_breadcrumb = Rc::new(Breadcrumb {
         upper,
         event: "super",
-        caller: Some(format!("super({})", sym_id)),
+        caller: Some(format!("super({})", sym_id).into()),
         return_reg: None,
     });
     vm.current_breadcrumb.replace(new_breadcrumb);
@@ -2032,7 +2046,7 @@ pub(crate) fn op_enter(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     if keyword_slot > 0 {
         let mut map = RHashMap::default();
         for (k, v) in vm.get_kwargs().unwrap_or_default().iter() {
-            let k = RObject::symbol(RSym::new(k.clone())).to_refcount_assigned();
+            let k = RObject::symbol_rc(RSym::new(k.clone()));
             map.insert(k.as_hash_key()?, (k, v.clone()));
         }
         vm.current_regs()[kwrest_pos].replace(RObject::hash(map).to_refcount_assigned());
@@ -2044,7 +2058,7 @@ pub(crate) fn op_enter(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
 pub(crate) fn op_key_p(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
     let key = vm.current_irep.syms[b as usize].clone();
-    let key_robj = RObject::symbol(key.clone()).to_refcount_assigned();
+    let key_robj = RObject::symbol_rc(key.clone());
 
     let (val, kwrest_pos) = {
         let kargs = vm.current_kargs.borrow();
@@ -2633,8 +2647,7 @@ pub(crate) fn op_symbol(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (a, b) = operand.as_bb()?;
     let symstr = vm.current_irep.pool[b as usize].as_str().to_string();
     let sym = RSym::new(symstr);
-    let val = RObject::symbol(sym);
-    vm.current_regs()[a as usize].replace(val.to_refcount_assigned());
+    vm.current_regs()[a as usize].replace(RObject::symbol_rc(sym));
     Ok(())
 }
 
@@ -2894,9 +2907,9 @@ pub(crate) fn op_class(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         parent
             .consts
             .borrow_mut()
-            .insert(name.clone(), class_value.clone());
+            .insert(name.to_string(), class_value.clone());
     } else {
-        vm.consts.insert(name.clone(), class_value.clone());
+        vm.consts.insert(name.to_string(), class_value.clone());
     }
 
     vm.current_regs()[a as usize].replace(class_value);
@@ -2919,9 +2932,9 @@ pub(crate) fn op_module(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         parent
             .consts
             .borrow_mut()
-            .insert(name.clone(), module_value.clone());
+            .insert(name.to_string(), module_value.clone());
     } else {
-        vm.consts.insert(name.clone(), module_value.clone());
+        vm.consts.insert(name.to_string(), module_value.clone());
     }
 
     vm.current_regs()[a as usize].replace(module_value);
@@ -2982,11 +2995,11 @@ pub(crate) fn op_def(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     match &target_ref.value {
         RValue::Class(klass) => {
             let mut procs = klass.procs.borrow_mut();
-            procs.insert(sym.name.clone(), method);
+            procs.insert(sym.name.to_string(), method);
         }
         RValue::Module(module) => {
             let mut procs = module.procs.borrow_mut();
-            procs.insert(sym.name.clone(), method);
+            procs.insert(sym.name.to_string(), method);
         }
         _ => {
             let robject = target.clone();
@@ -2997,11 +3010,11 @@ pub(crate) fn op_def(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
                 robject.initialize_or_get_singleton_class(vm)
             };
             let mut procs = sclass.procs.borrow_mut();
-            procs.insert(sym.name.clone(), method);
+            procs.insert(sym.name.to_string(), method);
         }
     }
     vm.bump_method_version();
-    vm.current_regs()[a as usize].replace(RObject::symbol(sym).to_refcount_assigned());
+    vm.current_regs()[a as usize].replace(RObject::symbol_rc(sym));
     Ok(())
 }
 
@@ -3014,16 +3027,16 @@ pub(crate) fn op_alias(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let (owner_module, method) = match &owner {
         TargetContext::Class(klass) => {
             let (owner_module, method) = resolve_method(klass, &old_name.name)
-                .ok_or_else(|| Error::NoMethodError(old_name.name.clone()))?;
+                .ok_or_else(|| Error::NoMethodError(old_name.name.to_string()))?;
             (owner_module, method)
         }
         TargetContext::Module(module) => {
             let method = module
                 .procs
                 .borrow()
-                .get(&old_name.name)
+                .get(&*old_name.name)
                 .cloned()
-                .ok_or_else(|| Error::NoMethodError(old_name.name.clone()))?;
+                .ok_or_else(|| Error::NoMethodError(old_name.name.to_string()))?;
             (module.clone(), method)
         }
     };
@@ -3032,7 +3045,7 @@ pub(crate) fn op_alias(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     new_method.sym_id = Some(new_name.clone());
 
     let mut procs = owner_module.procs.borrow_mut();
-    procs.insert(new_name.name.clone(), new_method);
+    procs.insert(new_name.name.to_string(), new_method);
     vm.bump_method_version();
 
     Ok(())
@@ -3046,11 +3059,11 @@ pub(crate) fn op_undef(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     match &owner {
         TargetContext::Class(klass) => {
             let mut procs = klass.procs.borrow_mut();
-            procs.remove(&sym.name);
+            procs.remove(&*sym.name);
         }
         TargetContext::Module(module) => {
             let mut procs = module.procs.borrow_mut();
-            procs.remove(&sym.name);
+            procs.remove(&*sym.name);
         }
     };
     vm.bump_method_version();
@@ -3104,14 +3117,20 @@ pub(crate) fn op_tdef(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let method = method_from_irep(vm, c as usize, sym.clone());
     match vm.target_class.clone() {
         TargetContext::Class(klass) => {
-            klass.procs.borrow_mut().insert(sym.name.clone(), method);
+            klass
+                .procs
+                .borrow_mut()
+                .insert(sym.name.to_string(), method);
         }
         TargetContext::Module(module) => {
-            module.procs.borrow_mut().insert(sym.name.clone(), method);
+            module
+                .procs
+                .borrow_mut()
+                .insert(sym.name.to_string(), method);
         }
     }
     vm.bump_method_version();
-    vm.current_regs()[a as usize].replace(RObject::symbol(sym).to_refcount_assigned());
+    vm.current_regs()[a as usize].replace(RObject::symbol_rc(sym));
     Ok(())
 }
 
@@ -3127,9 +3146,9 @@ pub(crate) fn op_sdef(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     singleton
         .procs
         .borrow_mut()
-        .insert(sym.name.clone(), method);
+        .insert(sym.name.to_string(), method);
     vm.bump_method_version();
-    vm.current_regs()[a as usize].replace(RObject::symbol(sym).to_refcount_assigned());
+    vm.current_regs()[a as usize].replace(RObject::symbol_rc(sym));
     Ok(())
 }
 

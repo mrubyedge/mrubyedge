@@ -49,7 +49,7 @@ impl TargetContext {
 #[derive(Debug)]
 pub struct Breadcrumb {
     pub event: &'static str, // TODO: be enum
-    pub caller: Option<String>,
+    pub caller: Option<Rc<str>>,
     pub return_reg: Option<usize>,
     pub upper: Option<Rc<Breadcrumb>>,
 }
@@ -869,7 +869,7 @@ impl VM {
                 .args
                 .borrow()
                 .iter()
-                .map(|(k, v)| (k.name.clone(), v.clone()))
+                .map(|(k, v)| (k.name.to_string(), v.clone()))
                 .collect()
         })
     }

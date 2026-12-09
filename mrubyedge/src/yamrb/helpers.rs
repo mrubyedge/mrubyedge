@@ -255,7 +255,7 @@ pub fn mrb_funcall_with_block(
                 ));
             }
 
-            let mut mm_args = vec![Rc::new(RObject::symbol(RSym::new(name.to_string())))];
+            let mut mm_args = vec![RObject::symbol_rc(RSym::new(name.to_string()))];
             mm_args.extend_from_slice(args);
             return mrb_funcall_with_block(vm, top_self, "method_missing", &mm_args, block);
         }
@@ -265,7 +265,7 @@ pub fn mrb_funcall_with_block(
     let new_breadcrumb = Rc::new(Breadcrumb {
         upper,
         event: "funcall",
-        caller: Some(name.to_string()),
+        caller: Some(name.into()),
         return_reg: None,
     });
     vm.current_breadcrumb.replace(new_breadcrumb);
