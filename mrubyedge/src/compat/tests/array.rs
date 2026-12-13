@@ -245,3 +245,213 @@ fn sort_by_accepts_array_keys() {
     let got: Vec<String> = as_vec(&r).iter().map(as_str).collect();
     assert_eq!(got, vec!["1,9", "2,5", "3,1", "3,2"]);
 }
+
+#[test]
+fn concat_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "a = [1]
+         b = a.concat([2, 3], [4])
+         [a.size, b.object_id == a.object_id, a.join(',')]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_i64(&v[0]), 4);
+    assert!(as_bool(&v[1]));
+    assert_eq!(as_str(&v[2]), "1,2,3,4");
+    let mut fresh = super::vm();
+    let r = eval_ok(&mut fresh, "a = [1, 2]\na.concat(a)\na.join(',')");
+    assert_eq!(as_str(&r), "1,2,1,2");
+    let msg = eval_err(&mut super::vm(), "[1].concat(2)");
+    assert!(msg.contains("ArgumentError"), "{msg}");
+}
+
+#[test]
+fn fill_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "a = [0, 1, 2, 3, 4]
+         r = a.fill(10)
+         [a.join(','), a.size, r.object_id == a.object_id]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "10,10,10,10,10");
+    assert_eq!(as_i64(&v[1]), 5);
+    assert!(as_bool(&v[2]));
+
+    let r = eval_ok(
+        &mut vm,
+        "a = [1, 2, 3, 4, 5]
+         a.fill(9, 2)
+         b = a.dup
+         b.fill(8, -3)
+         [a.join(','), b.join(','), [1, 2, 3].fill(7, 9).join(',')]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "1,2,9,9,9");
+    assert_eq!(as_str(&v[1]), "1,2,8,8,8");
+    assert_eq!(as_str(&v[2]), "1,2,3");
+}
+
+#[test]
+fn fill_extents_and_ranges() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "a = [1, 2, 3]
+         a.fill(9, 2, 5)
+         b = [0, 1, 2, 3, 4]
+         b.fill(8, 2..4)
+         c = [0, 1, 2, 3, 4]
+         c.fill(7, 1...3)
+         [a.join(','), b.join(','), c.join(',')]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "1,2,9,9,9,9,9");
+    assert_eq!(as_str(&v[1]), "0,1,8,8,8");
+    assert_eq!(as_str(&v[2]), "0,7,7,3,4");
+    let r = eval_ok(
+        &mut vm,
+        "d = [1, 2, 3]\nd.fill(9, 2..9)\n[d.size, d.join(',')]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_i64(&v[0]), 10);
+    assert_eq!(as_str(&v[1]), "1,2,9,9,9,9,9,9,9,9");
+}
+
+#[test]
+fn fill_block_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "a = [0, 1, 2, 3, 4]
+         a.fill { |i| i * 100 }
+         b = [0, 0, 0, 0, 0]
+         b.fill(-2) { |i| i * 10 }
+         [a.join(','), b.join(','), a.fill(1, 2) { |i| i + 1 }[1]]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "0,100,200,300,400");
+    assert_eq!(as_str(&v[1]), "0,0,0,30,40");
+    assert_eq!(as_i64(&v[2]), 2);
+    let r = eval_ok(&mut vm, "[0, 0].fill { |i| break i + 5 }");
+    assert_eq!(as_i64(&r), 5);
+}
+
+#[test]
+fn fill_edge_cases() {
+    for src in [
+        "[1, 2].fill(9, 0, -1)",
+        "[1, 2].fill",
+        "[1, 2].fill(9, 0, 1, 2, 3)",
+        "[1, 2].fill(9, 0..1, 2)",
+    ] {
+        let msg = eval_err(&mut super::vm(), src);
+        assert!(msg.contains("ArgumentError"), "{src} => {msg}");
+    }
+}
+
+#[test]
+fn delete_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "a = [1, 2, 3, 2]
+         removed = a.delete(2)
+         [a.join(','), removed, a.delete(9).nil?]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "1,3");
+    assert_eq!(as_i64(&v[1]), 2);
+    assert!(as_bool(&v[2]));
+}
+
+#[test]
+fn delete_uses_custom_equality() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "class Box
+           def initialize(v)
+             @v = v
+           end
+           def ==(other)
+             @v == 5
+           end
+           def tag
+             @v
+           end
+         end
+         a = [Box.new(1), Box.new(5)]
+         removed = a.delete(Box.new(99))
+         [a.size, a[0].tag, removed.nil?]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_i64(&v[0]), 1);
+    assert_eq!(as_i64(&v[1]), 1);
+    assert!(!as_bool(&v[2]));
+}
+
+#[test]
+fn delete_tolerates_equality_mutating_the_array() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "class Mutator
+           def initialize(arr)
+             @arr = arr
+           end
+           def ==(other)
+             @arr.clear
+             false
+           end
+         end
+         a = []
+         a.push(Mutator.new(a))
+         a.push(1)
+         a.delete(99)
+         a.size",
+    );
+    assert_eq!(as_i64(&r), 0);
+}
+
+#[test]
+fn insert_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "a = [1, 4]
+         b = a.insert(1, 2)
+         [a.join(','), b.object_id == a.object_id]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "1,2,4");
+    assert!(as_bool(&v[1]));
+    let r = eval_ok(
+        &mut vm,
+        "r = [1, 2].insert(-1, 'end')
+         p = [1].insert(3, 'x')
+         [r.join(','), p.size, p[1].nil?]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "1,2,end");
+    assert_eq!(as_i64(&v[1]), 4);
+    assert!(as_bool(&v[2]));
+    let msg = eval_err(&mut super::vm(), "[1].insert(-9, 2)");
+    assert!(msg.contains("ArgumentError"), "{msg}");
+}
+
+#[test]
+fn reverse_bang_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "a = [1, 2, 3]
+         r = a.reverse!
+         [a.join(','), r.object_id == a.object_id]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "3,2,1");
+    assert!(as_bool(&v[1]));
+}

@@ -298,6 +298,265 @@ fn cm_array_spaceship(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
     Ok(RObject::integer_rc(r))
 }
 
+// Array#concat(*others): appends the elements of each other array to self in
+// place; returns self.
+fn cm_array_concat(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let this = vm.getself()?;
+    let Some(arr) = arr_of(&this) else {
+        return Err(Error::RuntimeError(
+            "Array#concat must be called on an Array".into(),
+        ));
+    };
+    let mut append = Vec::new();
+    for a in pos(args) {
+        let v: Vec<Rc<RObject>> =
+            Vec::try_from(a.as_ref()).map_err(|_| Error::ArgumentError("expected Array".into()))?;
+        append.extend(v);
+    }
+    arr.borrow_mut().extend(append);
+    Ok(this)
+}
+
+/// Resolves a fill start (Integer or Range) and an optional length into the
+/// half-open index span [beg, end) over an array of `len` elements.
+fn fill_span(
+    len: usize,
+    start: &Rc<RObject>,
+    length: Option<i64>,
+) -> Result<(usize, usize), Error> {
+    let len_i = len as i64;
+    let (beg, end) = match &start.value {
+        RValue::Integer(v) => {
+            let mut b = *v;
+            if b < 0 {
+                b += len_i;
+                if b < 0 {
+                    b = 0;
+                }
+            }
+            let e = match length {
+                Some(n) => b + n,
+                None => len_i,
+            };
+            (b, e)
+        }
+        RValue::Range(s, e, excl) => {
+            if length.is_some() {
+                return Err(Error::ArgumentError(
+                    "fill length cannot be combined with a range".into(),
+                ));
+            }
+            let b = match &s.value {
+                RValue::Integer(v) => {
+                    let mut b = *v;
+                    if b < 0 {
+                        b += len_i;
+                        if b < 0 {
+                            b = 0;
+                        }
+                    }
+                    b
+                }
+                RValue::Nil => 0,
+                _ => return Err(Error::ArgumentError("wrong argument type".into())),
+            };
+            let e = match &e.value {
+                RValue::Integer(v) => {
+                    let mut v = *v;
+                    if v < 0 {
+                        v += len_i;
+                    }
+                    if *excl {
+                        v -= 1;
+                    }
+                    v + 1
+                }
+                RValue::Nil => len_i,
+                _ => return Err(Error::ArgumentError("wrong argument type".into())),
+            };
+            (b, e)
+        }
+        _ => return Err(Error::ArgumentError("wrong argument type".into())),
+    };
+    Ok((beg as usize, end.max(0) as usize))
+}
+
+// Array#fill(obj | start [, length] [, range]): overwrites a section of self
+// (the whole array by default) with the object, or with the block result at
+// each index. Negative starts count from the end; ends past the length extend
+// the array, padding the gap with nil. Returns self.
+fn cm_array_fill(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let this = vm.getself()?;
+    let Some(arr) = arr_of(&this) else {
+        return Err(Error::RuntimeError(
+            "Array#fill must be called on an Array".into(),
+        ));
+    };
+    let positional = pos(args);
+    let block = block_of(args);
+    let (item, start, length) = if block.is_some() {
+        match positional.len() {
+            0 => (None, None, None),
+            1 => (None, Some(positional[0].clone()), None),
+            2 => (
+                None,
+                Some(positional[0].clone()),
+                Some(positional[1].clone()),
+            ),
+            _ => {
+                return Err(Error::ArgumentError(
+                    "fill takes at most two arguments with a block".into(),
+                ));
+            }
+        }
+    } else {
+        match positional.len() {
+            0 => {
+                return Err(Error::ArgumentError(
+                    "fill requires a value or a block".into(),
+                ));
+            }
+            1 => (Some(positional[0].clone()), None, None),
+            2 => (
+                Some(positional[0].clone()),
+                Some(positional[1].clone()),
+                None,
+            ),
+            3 => (
+                Some(positional[0].clone()),
+                Some(positional[1].clone()),
+                Some(positional[2].clone()),
+            ),
+            _ => {
+                return Err(Error::ArgumentError(
+                    "fill takes at most three arguments".into(),
+                ));
+            }
+        }
+    };
+    let length = match length {
+        Some(l) => {
+            let n = i64::try_from(l.as_ref())
+                .map_err(|_| Error::ArgumentError("expected Integer length".into()))?;
+            if n < 0 {
+                return Err(Error::ArgumentError("negative argument".into()));
+            }
+            if n == 0 {
+                return Ok(this);
+            }
+            Some(n)
+        }
+        None => None,
+    };
+    let len = arr.borrow().len();
+    let (beg, end) = match start {
+        None => (0usize, len),
+        Some(s) => fill_span(len, &s, length)?,
+    };
+    if end > len {
+        arr.borrow_mut().resize(end, RObject::nil_rc());
+    }
+    match item {
+        Some(v) => {
+            let mut guard = arr.borrow_mut();
+            for i in beg..end {
+                guard[i] = v.clone();
+            }
+        }
+        None => {
+            let block = block.expect("block form has a block");
+            let mut elems: Vec<Rc<RObject>> = arr.borrow().clone();
+            for (i, slot) in elems.iter_mut().enumerate().take(end).skip(beg) {
+                let idx = RObject::integer_rc(i as i64);
+                let v = match call_block_catch_break(vm, &block, std::slice::from_ref(&idx))? {
+                    BlockResult::Broke(v) => return Ok(v),
+                    BlockResult::Value(v) => v,
+                };
+                *slot = v;
+            }
+            *arr.borrow_mut() = elems;
+        }
+    }
+    Ok(this)
+}
+
+// Array#delete(obj): removes every element equal to obj; returns obj, or nil
+// when nothing matched.
+fn cm_array_delete(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let target = pos(args)
+        .first()
+        .ok_or_else(|| Error::ArgumentError("delete requires an argument".into()))?
+        .clone();
+    let this = vm.getself()?;
+    let Some(arr) = arr_of(&this) else {
+        return Err(Error::RuntimeError(
+            "Array#delete must be called on an Array".into(),
+        ));
+    };
+
+    // Snapshot before running user `==` code: the block may mutate the array
+    // (and with it the RefCell), so no borrow may stay live across rb_eq.
+    let elems: Vec<Rc<RObject>> = arr.borrow().clone();
+    let mut kept: Vec<Rc<RObject>> = Vec::with_capacity(elems.len());
+    let mut removed = false;
+    for e in &elems {
+        if rb_eq(vm, e, &target)? {
+            removed = true;
+        } else {
+            kept.push(e.clone());
+        }
+    }
+    if !removed {
+        return Ok(RObject::nil_rc());
+    }
+    *arr.borrow_mut() = kept;
+    Ok(target)
+}
+
+// Array#insert(idx, *objs): inserts before position idx; negative positions
+// count from the end (-1 appends), gaps are filled with nil. Returns self.
+fn cm_array_insert(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let positional = pos(args);
+    let mut idx = arg_i64(positional, 0)?;
+    let items = &positional[1..];
+    let this = vm.getself()?;
+    let Some(arr) = arr_of(&this) else {
+        return Err(Error::RuntimeError(
+            "Array#insert must be called on an Array".into(),
+        ));
+    };
+
+    let mut elems = arr.borrow().clone();
+    let len = elems.len() as i64;
+    if idx < 0 {
+        idx += len + 1;
+        if idx < 0 {
+            return Err(Error::ArgumentError("insert index too small".into()));
+        }
+    }
+    while (elems.len() as i64) < idx {
+        elems.push(RObject::nil_rc());
+    }
+    let at = idx as usize;
+    for (k, item) in items.iter().enumerate() {
+        elems.insert(at + k, item.clone());
+    }
+    *arr.borrow_mut() = elems;
+    Ok(this)
+}
+
+// Array#reverse!: reverses self in place and returns self.
+fn cm_array_reverse_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let this = vm.getself()?;
+    let Some(arr) = arr_of(&this) else {
+        return Err(Error::RuntimeError(
+            "Array#reverse! must be called on an Array".into(),
+        ));
+    };
+    arr.borrow_mut().reverse();
+    Ok(this)
+}
+
 pub(crate) fn register(vm: &mut VM) -> Result<(), Error> {
     let array = class_rc(vm, "Array")?;
     native!(mrb_define_cmethod, vm, array, "index", cm_array_index);
@@ -319,5 +578,16 @@ pub(crate) fn register(vm: &mut VM) -> Result<(), Error> {
     native!(mrb_define_cmethod, vm, array, "product", cm_array_product);
     native!(mrb_define_cmethod, vm, array, "zip", cm_array_zip);
     native!(mrb_define_cmethod, vm, array, "<=>", cm_array_spaceship);
+    native!(mrb_define_cmethod, vm, array, "concat", cm_array_concat);
+    native!(mrb_define_cmethod, vm, array, "fill", cm_array_fill);
+    native!(mrb_define_cmethod, vm, array, "delete", cm_array_delete);
+    native!(mrb_define_cmethod, vm, array, "insert", cm_array_insert);
+    native!(
+        mrb_define_cmethod,
+        vm,
+        array,
+        "reverse!",
+        cm_array_reverse_self
+    );
     Ok(())
 }
