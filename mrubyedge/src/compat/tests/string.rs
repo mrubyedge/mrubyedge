@@ -202,3 +202,122 @@ q = 'nope'.partition('=')
     assert_eq!(as_str(&v[5]), "");
     assert_eq!(as_str(&v[6]), "::");
 }
+
+#[test]
+fn ljust_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "['hi'.ljust(4), 'hi'.ljust(4, '.'), 'hello'.ljust(3), 'hi'.ljust(5, 'ab')]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "hi  ");
+    assert_eq!(as_str(&v[1]), "hi..");
+    assert_eq!(as_str(&v[2]), "hello");
+    assert_eq!(as_str(&v[3]), "hiaba");
+    let msg = super::eval_err(&mut vm, "'a'.ljust(-1)");
+    assert!(msg.contains("ArgumentError"), "{msg}");
+}
+
+#[test]
+fn rjust_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "['hi'.rjust(4), 'hi'.rjust(4, '.'), 'hello'.rjust(3), 'hi'.rjust(5, 'ab')]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "  hi");
+    assert_eq!(as_str(&v[1]), "..hi");
+    assert_eq!(as_str(&v[2]), "hello");
+    assert_eq!(as_str(&v[3]), "abahi");
+    let msg = super::eval_err(&mut vm, "'a'.rjust(-1)");
+    assert!(msg.contains("ArgumentError"), "{msg}");
+}
+
+#[test]
+fn center_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "['ab'.center(6), 'ab'.center(7), 'ab'.center(6, '*'), 'hello'.center(3)]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "  ab  ");
+    assert_eq!(as_str(&v[1]), "  ab   ");
+    assert_eq!(as_str(&v[2]), "**ab**");
+    assert_eq!(as_str(&v[3]), "hello");
+    let msg = super::eval_err(&mut vm, "'a'.center(-1)");
+    assert!(msg.contains("ArgumentError"), "{msg}");
+}
+
+#[test]
+fn each_char_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "chars = []
+         'ab'.each_char { |c| chars.push(c) }
+         chars.join(',')",
+    );
+    assert_eq!(as_str(&r), "a,b");
+    let r = eval_ok(&mut vm, "'abc'.each_char { |c| break c if c == 'b' }");
+    assert_eq!(as_str(&r), "b");
+    let msg = super::eval_err(&mut vm, "'a'.each_char");
+    assert!(msg.contains("ArgumentError"), "{msg}");
+}
+
+#[test]
+fn each_byte_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "bytes = []
+         'AB'.each_byte { |b| bytes.push(b) }
+         bytes.join(',')",
+    );
+    assert_eq!(as_str(&r), "65,66");
+    let r = eval_ok(&mut vm, "'AB'.each_byte { |b| break b }");
+    assert_eq!(as_i64(&r), 65);
+    let msg = super::eval_err(&mut vm, "'a'.each_byte");
+    assert!(msg.contains("ArgumentError"), "{msg}");
+}
+
+#[test]
+fn each_line_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "lines = []
+         \"a\\nb\".each_line { |l| lines.push(l) }
+         lines.join('|')",
+    );
+    assert_eq!(as_str(&r), "a\n|b");
+    let r = eval_ok(
+        &mut vm,
+        "lines = []
+         'a;b'.each_line(';') { |l| lines.push(l) }
+         lines.join('|')",
+    );
+    assert_eq!(as_str(&r), "a;|b");
+    let r = eval_ok(&mut vm, "\"a\\nb\".each_line { |l| break l }");
+    assert_eq!(as_str(&r), "a\n");
+    let msg = super::eval_err(&mut vm, "'a'.each_line");
+    assert!(msg.contains("ArgumentError"), "{msg}");
+}
+
+#[test]
+fn lines_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "l = \"x\\ny\\n\".lines
+         [l.size, l[0], l[1], l[2]]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_i64(&v[0]), 2);
+    assert_eq!(as_str(&v[1]), "x\n");
+    assert_eq!(as_str(&v[2]), "y\n");
+    let n = eval_ok(&mut vm, "'a;b'.lines(';').size");
+    assert_eq!(as_i64(&n), 2);
+}

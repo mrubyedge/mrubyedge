@@ -8,7 +8,7 @@ use crate::yamrb::helpers::{mrb_define_cmethod, mrb_funcall};
 use crate::yamrb::value::{RObject, RValue};
 use crate::yamrb::vm::VM;
 
-use crate::compat::util::{arg_string, native};
+use crate::compat::util::{arg_i64, arg_string, native};
 
 use super::{BlockResult, block_of, call_block_catch_break, pos_args};
 
@@ -325,6 +325,149 @@ fn cm_string_partition(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>,
     .to_refcount_assigned())
 }
 
+fn pad_to(body: &str, width: usize, left: bool, right: bool, pad: &str) -> String {
+    let len = body.chars().count();
+    if len >= width || pad.is_empty() {
+        return body.to_string();
+    }
+    let total = width - len;
+    let mut out = String::new();
+    if !left {
+        // rjust / centered-left half
+        let n = if right { total } else { total / 2 };
+        out.extend(pad.chars().cycle().take(n));
+    }
+    out.push_str(body);
+    if left || !right {
+        let n = if left { total } else { total - total / 2 };
+        out.extend(pad.chars().cycle().take(n));
+    }
+    out
+}
+
+/// Non-negative width argument for ljust/rjust/center.
+fn arg_width(args: &[Rc<RObject>], i: usize) -> Result<usize, Error> {
+    let w = arg_i64(args, i)?;
+    if w < 0 {
+        return Err(Error::ArgumentError(format!("negative width ({w})")));
+    }
+    Ok(w as usize)
+}
+
+fn pad_arg(args: &[Rc<RObject>]) -> Result<String, Error> {
+    if args.len() > 1 {
+        arg_string(args, 1)
+    } else {
+        Ok(" ".to_string())
+    }
+}
+
+// String#ljust(width, pad = " ").
+fn cm_string_ljust(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let s = self_string(vm)?;
+    let width = arg_width(args, 0)?;
+    let pad = pad_arg(args)?;
+    Ok(Rc::new(RObject::string(pad_to(
+        &s, width, true, false, &pad,
+    ))))
+}
+
+// String#rjust(width, pad = " ").
+fn cm_string_rjust(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let s = self_string(vm)?;
+    let width = arg_width(args, 0)?;
+    let pad = pad_arg(args)?;
+    Ok(Rc::new(RObject::string(pad_to(
+        &s, width, false, true, &pad,
+    ))))
+}
+
+// String#center(width, pad = " "): odd padding goes to the right.
+fn cm_string_center(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let s = self_string(vm)?;
+    let width = arg_width(args, 0)?;
+    let pad = pad_arg(args)?;
+    Ok(Rc::new(RObject::string(pad_to(
+        &s, width, false, false, &pad,
+    ))))
+}
+
+// String#each_char { |ch| }: walks characters; returns self.
+fn cm_string_each_char(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let block = super::need_block(args)?;
+    let s = self_string(vm)?;
+    for ch in s.chars() {
+        let arg = Rc::new(RObject::string(ch.to_string()));
+        if let BlockResult::Broke(v) = call_block_catch_break(vm, &block, &[arg])? {
+            return Ok(v);
+        }
+    }
+    vm.getself()
+}
+
+// String#each_byte { |b| }.
+fn cm_string_each_byte(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let block = super::need_block(args)?;
+    let src = self_bytes(vm)?;
+    for b in src {
+        let arg = RObject::integer_rc(b as i64);
+        if let BlockResult::Broke(v) = call_block_catch_break(vm, &block, &[arg])? {
+            return Ok(v);
+        }
+    }
+    vm.getself()
+}
+
+// String#each_line(sep = "\n") { |line| } and #lines(sep = "\n"): keeps the
+// separator at each line end.
+fn split_lines(s: &str, sep: &str) -> Vec<String> {
+    if sep.is_empty() {
+        return vec![s.to_string()];
+    }
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(i) = rest.find(sep) {
+        out.push(rest[..i + sep.len()].to_string());
+        rest = &rest[i + sep.len()..];
+    }
+    if !rest.is_empty() {
+        out.push(rest.to_string());
+    }
+    out
+}
+
+fn line_sep(args: &[Rc<RObject>]) -> Result<String, Error> {
+    Ok(match pos_args(args).first() {
+        Some(a) => arg_string(std::slice::from_ref(a), 0)?,
+        None => "\n".to_string(),
+    })
+}
+
+fn cm_string_each_line(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let block = super::need_block(args)?;
+    let s = self_string(vm)?;
+    let sep = line_sep(args)?;
+    for line in split_lines(&s, &sep) {
+        let arg = Rc::new(RObject::string(line));
+        if let BlockResult::Broke(v) = call_block_catch_break(vm, &block, &[arg])? {
+            return Ok(v);
+        }
+    }
+    vm.getself()
+}
+
+fn cm_string_lines(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let s = self_string(vm)?;
+    let sep = line_sep(args)?;
+    Ok(RObject::array(
+        split_lines(&s, &sep)
+            .into_iter()
+            .map(|l| Rc::new(RObject::string(l)))
+            .collect(),
+    )
+    .to_refcount_assigned())
+}
+
 pub(crate) fn register(vm: &mut VM) -> Result<(), Error> {
     let string = class_rc(vm, "String")?;
     native!(mrb_define_cmethod, vm, string, "reverse", cm_string_reverse);
@@ -365,5 +508,30 @@ pub(crate) fn register(vm: &mut VM) -> Result<(), Error> {
         "partition",
         cm_string_partition
     );
+    native!(mrb_define_cmethod, vm, string, "ljust", cm_string_ljust);
+    native!(mrb_define_cmethod, vm, string, "rjust", cm_string_rjust);
+    native!(mrb_define_cmethod, vm, string, "center", cm_string_center);
+    native!(
+        mrb_define_cmethod,
+        vm,
+        string,
+        "each_char",
+        cm_string_each_char
+    );
+    native!(
+        mrb_define_cmethod,
+        vm,
+        string,
+        "each_byte",
+        cm_string_each_byte
+    );
+    native!(
+        mrb_define_cmethod,
+        vm,
+        string,
+        "each_line",
+        cm_string_each_line
+    );
+    native!(mrb_define_cmethod, vm, string, "lines", cm_string_lines);
     Ok(())
 }
