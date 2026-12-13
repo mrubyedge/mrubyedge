@@ -557,6 +557,89 @@ fn cm_array_reverse_self(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObjec
     Ok(this)
 }
 
+// Array#each_with_object(obj) { |e, memo| }: yields element and memo; the
+// memo is also the return value.
+fn cm_array_each_with_object(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let block = block_of(args).ok_or_else(|| Error::ArgumentError("no block given".into()))?;
+    let memo = pos(args)
+        .first()
+        .cloned()
+        .ok_or_else(|| Error::ArgumentError("each_with_object requires an object".into()))?;
+    let elems = self_arr(vm, "Array#each_with_object")?;
+    for e in elems.iter() {
+        let pair = [e.clone(), memo.clone()];
+        match call_block_catch_break(vm, &block, &pair)? {
+            BlockResult::Broke(v) => return Ok(v),
+            BlockResult::Value(_) => {}
+        }
+    }
+    Ok(memo)
+}
+
+// Array#reverse_each { |e| }: iterates from tail to head; returns self.
+fn cm_array_reverse_each(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let block = block_of(args).ok_or_else(|| Error::ArgumentError("no block given".into()))?;
+    let elems = self_arr(vm, "Array#reverse_each")?;
+    for e in elems.iter().rev() {
+        if let BlockResult::Broke(v) = call_block_catch_break(vm, &block, std::slice::from_ref(e))?
+        {
+            return Ok(v);
+        }
+    }
+    vm.getself()
+}
+
+/// Random index below max through the Random class RNG (shared with srand).
+fn rb_rand_below(vm: &mut VM, max: usize) -> Result<usize, Error> {
+    let rng = vm
+        .get_const_by_name("Random")
+        .ok_or_else(|| Error::NameError("Random".into()))?;
+    let arg = RObject::integer_rc(max as i64);
+    let r = mrb_funcall(vm, Some(rng), "rand", std::slice::from_ref(&arg))?;
+    i64::try_from(r.as_ref())
+        .map(|v| v as usize)
+        .map_err(|_| Error::RuntimeError("rand returned a non-Integer".into()))
+}
+
+// Array#shuffle: new array in random order (Fisher-Yates over the global RNG).
+fn cm_array_shuffle(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let mut elems = self_arr(vm, "Array#shuffle")?.as_ref().clone();
+    for i in (1..elems.len()).rev() {
+        let j = rb_rand_below(vm, i + 1)?;
+        elems.swap(i, j);
+    }
+    Ok(RObject::array(elems).to_refcount_assigned())
+}
+
+// Array#sample(n = nil): one random element (nil on empty), or n random picks
+// without replacement.
+fn cm_array_sample(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let elems = self_arr(vm, "Array#sample")?;
+    match pos(args).first() {
+        None => {
+            if elems.is_empty() {
+                return Ok(RObject::nil_rc());
+            }
+            let idx = rb_rand_below(vm, elems.len())?;
+            Ok(elems[idx].clone())
+        }
+        Some(count) => {
+            let n = i64::try_from(count.as_ref())
+                .map_err(|_| Error::ArgumentError("expected Integer".into()))?;
+            if n < 0 {
+                return Err(Error::ArgumentError("negative sample size".into()));
+            }
+            let mut pool: Vec<Rc<RObject>> = elems.as_ref().clone();
+            let mut out = Vec::new();
+            for _ in 0..(n as usize).min(pool.len()) {
+                let idx = rb_rand_below(vm, pool.len())?;
+                out.push(pool.remove(idx));
+            }
+            Ok(RObject::array(out).to_refcount_assigned())
+        }
+    }
+}
+
 pub(crate) fn register(vm: &mut VM) -> Result<(), Error> {
     let array = class_rc(vm, "Array")?;
     native!(mrb_define_cmethod, vm, array, "index", cm_array_index);
@@ -589,5 +672,21 @@ pub(crate) fn register(vm: &mut VM) -> Result<(), Error> {
         "reverse!",
         cm_array_reverse_self
     );
+    native!(
+        mrb_define_cmethod,
+        vm,
+        array,
+        "each_with_object",
+        cm_array_each_with_object
+    );
+    native!(
+        mrb_define_cmethod,
+        vm,
+        array,
+        "reverse_each",
+        cm_array_reverse_each
+    );
+    native!(mrb_define_cmethod, vm, array, "shuffle", cm_array_shuffle);
+    native!(mrb_define_cmethod, vm, array, "sample", cm_array_sample);
     Ok(())
 }

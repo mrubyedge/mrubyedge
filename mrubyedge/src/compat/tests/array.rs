@@ -455,3 +455,84 @@ fn reverse_bang_works() {
     assert_eq!(as_str(&v[0]), "3,2,1");
     assert!(as_bool(&v[1]));
 }
+
+#[test]
+fn each_with_object_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "out = []
+         r = [1, 2].each_with_object(out) { |x, m| m.push(x * 2) }
+         [r.object_id == out.object_id, out.join(',')]",
+    );
+    let v = as_vec(&r);
+    assert!(as_bool(&v[0]));
+    assert_eq!(as_str(&v[1]), "2,4");
+    let msg = eval_err(&mut super::vm(), "[1].each_with_object([])");
+    assert!(msg.contains("ArgumentError"), "{msg}");
+    let msg = eval_err(&mut super::vm(), "[1].each_with_object");
+    assert!(msg.contains("ArgumentError"), "{msg}");
+    let mut fresh = super::vm();
+    let r = eval_ok(
+        &mut fresh,
+        "[1, 2].each_with_object([]) { |x, m| break 'stop' if x == 2; m.push(x) }",
+    );
+    assert_eq!(as_str(&r), "stop");
+}
+
+#[test]
+fn reverse_each_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "acc = []
+         a = [1, 2, 3]
+         ret = a.reverse_each { |x| acc.push(x) }
+         [acc.join(','), ret.object_id == a.object_id]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "3,2,1");
+    assert!(as_bool(&v[1]));
+    let r = eval_ok(&mut vm, "[1, 2, 3].reverse_each { |x| break x if x == 2 }");
+    assert_eq!(as_i64(&r), 2);
+    let msg = eval_err(&mut super::vm(), "[1].reverse_each");
+    assert!(msg.contains("ArgumentError"), "{msg}");
+}
+
+#[cfg(feature = "mruby-random")]
+#[test]
+fn shuffle_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "a = [1, 2, 3, 4]
+         b = a.shuffle
+         [b.size, b.sort!.join(','), a.join(',')]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_i64(&v[0]), 4);
+    assert_eq!(as_str(&v[1]), "1,2,3,4");
+    assert_eq!(as_str(&v[2]), "1,2,3,4");
+    assert_eq!(as_vec(&eval_ok(&mut vm, "[].shuffle")).len(), 0);
+}
+
+#[cfg(feature = "mruby-random")]
+#[test]
+fn sample_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "a = [5, 6, 7]
+         s = a.sample
+         two = a.sample(2)
+         [[5, 6, 7].include?(s), two.size, two[0] != two[1], [].sample.nil?, a.sample(9).size]",
+    );
+    let v = as_vec(&r);
+    assert!(as_bool(&v[0]));
+    assert_eq!(as_i64(&v[1]), 2);
+    assert!(as_bool(&v[2]));
+    assert!(as_bool(&v[3]));
+    assert_eq!(as_i64(&v[4]), 3);
+    let msg = eval_err(&mut super::vm(), "[1].sample(-1)");
+    assert!(msg.contains("ArgumentError"), "{msg}");
+}
