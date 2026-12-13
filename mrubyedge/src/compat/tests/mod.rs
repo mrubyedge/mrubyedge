@@ -8,10 +8,12 @@ use crate::yamrb::vm::VM;
 
 mod array;
 mod comparable;
+mod control_flow;
 mod enumerable;
 mod exceptions;
 mod hash;
 mod math;
+mod module_interplay;
 mod numeric;
 mod object_ext;
 mod proc_ext_test;
