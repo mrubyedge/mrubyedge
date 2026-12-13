@@ -8,6 +8,8 @@ mod exceptions;
 mod hash;
 mod math;
 mod numeric;
+mod object_ext;
+mod proc_ext;
 mod string;
 mod util;
 
@@ -80,6 +82,8 @@ pub fn register(vm: &mut VM) -> Result<(), Error> {
     math::register(vm)?;
     comparable::register(vm)?;
     numeric::register(vm)?;
+    object_ext::register(vm)?;
+    proc_ext::register(vm)?;
     string::register(vm)?;
     enumerable::register(vm)?;
     hash::register(vm)?;

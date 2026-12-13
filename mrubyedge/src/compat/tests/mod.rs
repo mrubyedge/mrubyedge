@@ -13,6 +13,8 @@ mod exceptions;
 mod hash;
 mod math;
 mod numeric;
+mod object_ext;
+mod proc_ext_test;
 mod string;
 
 pub(crate) fn vm() -> VM {
