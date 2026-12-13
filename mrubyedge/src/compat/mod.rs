@@ -3,6 +3,7 @@
 
 mod array;
 mod comparable;
+mod enumerable;
 mod exceptions;
 mod hash;
 mod math;
@@ -80,6 +81,7 @@ pub fn register(vm: &mut VM) -> Result<(), Error> {
     comparable::register(vm)?;
     numeric::register(vm)?;
     string::register(vm)?;
+    enumerable::register(vm)?;
     hash::register(vm)?;
     exceptions::register(vm)?;
     Ok(())
