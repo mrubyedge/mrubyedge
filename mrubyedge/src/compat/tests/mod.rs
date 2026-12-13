@@ -10,6 +10,7 @@ mod comparable;
 mod exceptions;
 mod math;
 mod numeric;
+mod string;
 
 pub(crate) fn vm() -> VM {
     let mut vm = VM::empty();

@@ -5,6 +5,7 @@ mod comparable;
 mod exceptions;
 mod math;
 mod numeric;
+mod string;
 mod util;
 
 #[cfg(test)]
@@ -69,6 +70,7 @@ pub fn register(vm: &mut VM) -> Result<(), Error> {
     math::register(vm)?;
     comparable::register(vm)?;
     numeric::register(vm)?;
+    string::register(vm)?;
     exceptions::register(vm)?;
     Ok(())
 }
