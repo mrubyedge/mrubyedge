@@ -9,6 +9,7 @@ use crate::yamrb::vm::VM;
 mod array;
 mod comparable;
 mod exceptions;
+mod hash;
 mod math;
 mod numeric;
 mod string;
