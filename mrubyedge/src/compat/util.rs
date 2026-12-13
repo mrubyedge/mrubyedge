@@ -35,6 +35,18 @@ pub(crate) fn arg_string(args: &[Rc<RObject>], i: usize) -> Result<String, Error
     }
 }
 
+/// Whether `start` inherits from `target` (identity excluded).
+pub(crate) fn inherits_from(start: &Rc<RClass>, target: &Rc<RClass>) -> bool {
+    let mut cur = start.super_class.clone();
+    while let Some(c) = cur {
+        if Rc::ptr_eq(&c, target) {
+            return true;
+        }
+        cur = c.super_class.clone();
+    }
+    false
+}
+
 pub(crate) fn class_rc(vm: &crate::yamrb::vm::VM, name: &str) -> Result<Rc<RClass>, Error> {
     let obj = vm
         .get_const_by_name(name)
