@@ -164,6 +164,140 @@ fn cm_array_dig(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error>
     Ok(cur)
 }
 
+// Array#reverse: new array in reverse order.
+fn cm_array_reverse(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let mut elems = self_arr(vm, "Array#reverse")?.as_ref().clone();
+    elems.reverse();
+    Ok(RObject::array(elems).to_refcount_assigned())
+}
+
+// Array#rotate(n = 1): new array with elements shifted n positions toward the
+// head (negative n shifts the other way).
+fn cm_array_rotate(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let elems = self_arr(vm, "Array#rotate")?;
+    let n = match pos(args).first() {
+        Some(v) => i64::try_from(v.as_ref())
+            .map_err(|_| Error::ArgumentError("expected Integer".into()))?,
+        None => 1,
+    };
+    let len = elems.len();
+    if len == 0 {
+        return Ok(RObject::array(vec![]).to_refcount_assigned());
+    }
+    let k = (((n % len as i64) + len as i64) % len as i64) as usize;
+    let mut out = Vec::with_capacity(len);
+    out.extend_from_slice(&elems[k..]);
+    out.extend_from_slice(&elems[..k]);
+    Ok(RObject::array(out).to_refcount_assigned())
+}
+
+// Array#reject { |e| }: new array with the elements for which the block is
+// falsey.
+fn cm_array_reject(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let block = block_of(args).ok_or_else(|| Error::ArgumentError("no block given".into()))?;
+    let elems = self_arr(vm, "Array#reject")?;
+    let mut out = Vec::new();
+    for e in elems.iter() {
+        let drop = match call_block_catch_break(vm, &block, std::slice::from_ref(e))? {
+            BlockResult::Broke(v) => return Ok(v),
+            BlockResult::Value(v) => v,
+        };
+        if !drop.is_truthy() {
+            out.push(e.clone());
+        }
+    }
+    Ok(RObject::array(out).to_refcount_assigned())
+}
+
+fn nested_lists(args: &[Rc<RObject>]) -> Result<Vec<Vec<Rc<RObject>>>, Error> {
+    let mut lists = Vec::new();
+    for a in pos(args) {
+        let v: Vec<Rc<RObject>> =
+            Vec::try_from(a.as_ref()).map_err(|_| Error::ArgumentError("expected Array".into()))?;
+        lists.push(v);
+    }
+    Ok(lists)
+}
+
+// Array#product(*others): cartesian product as arrays of tuples.
+fn cm_array_product(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let mut lists = vec![self_arr(vm, "Array#product")?.as_ref().clone()];
+    lists.extend(nested_lists(args)?);
+    let mut acc: Vec<Vec<Rc<RObject>>> = vec![Vec::new()];
+    for list in lists {
+        let mut next = Vec::new();
+        for prefix in &acc {
+            for item in &list {
+                let mut row = prefix.clone();
+                row.push(item.clone());
+                next.push(row);
+            }
+        }
+        acc = next;
+    }
+    Ok(RObject::array(
+        acc.into_iter()
+            .map(|row| RObject::array(row).to_refcount_assigned())
+            .collect(),
+    )
+    .to_refcount_assigned())
+}
+
+// Array#zip(*others): rows of self paired element-wise; short lists pad nil.
+fn cm_array_zip(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let elems = self_arr(vm, "Array#zip")?;
+    let others = nested_lists(args)?;
+    let mut out = Vec::with_capacity(elems.len());
+    for (i, e) in elems.iter().enumerate() {
+        let mut row = vec![e.clone()];
+        for o in &others {
+            row.push(o.get(i).cloned().unwrap_or_else(RObject::nil_rc));
+        }
+        out.push(RObject::array(row).to_refcount_assigned());
+    }
+    Ok(RObject::array(out).to_refcount_assigned())
+}
+
+// Array#<=>: lexicographic ordering; nil when the other side is no Array or
+// when an element comparison is incomparable. Lets sort_by order by array
+// keys like [z, serial].
+fn cm_array_spaceship(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let this = vm.getself()?;
+    let other = pos(args)
+        .first()
+        .ok_or_else(|| Error::ArgumentError("<=> requires an argument".into()))?;
+    let (Some(a), Some(b)) = (arr_of(&this), arr_of(other)) else {
+        return Ok(RObject::nil_rc());
+    };
+    let a = a.borrow().clone();
+    let b = b.borrow().clone();
+    for (x, y) in a.iter().zip(b.iter()) {
+        // The engine reports an incompatible pair as an ArgumentError; MRI
+        // yields nil from the enclosing Array#<=>.
+        let cmp = match mrb_funcall(vm, Some(x.clone()), "<=>", std::slice::from_ref(y)) {
+            Ok(cmp) => cmp,
+            Err(Error::ArgumentError(_)) => return Ok(RObject::nil_rc()),
+            Err(e) => return Err(e),
+        };
+        if cmp.is_nil() {
+            return Ok(RObject::nil_rc());
+        }
+        match i64::try_from(cmp.as_ref()) {
+            Ok(0) => {}
+            Ok(v) => return Ok(RObject::integer_rc(v)),
+            Err(_) => return Ok(RObject::nil_rc()),
+        }
+    }
+    let r = if a.len() < b.len() {
+        -1
+    } else if a.len() > b.len() {
+        1
+    } else {
+        0
+    };
+    Ok(RObject::integer_rc(r))
+}
+
 pub(crate) fn register(vm: &mut VM) -> Result<(), Error> {
     let array = class_rc(vm, "Array")?;
     native!(mrb_define_cmethod, vm, array, "index", cm_array_index);
@@ -179,5 +313,11 @@ pub(crate) fn register(vm: &mut VM) -> Result<(), Error> {
         cm_array_values_at
     );
     native!(mrb_define_cmethod, vm, array, "dig", cm_array_dig);
+    native!(mrb_define_cmethod, vm, array, "reverse", cm_array_reverse);
+    native!(mrb_define_cmethod, vm, array, "rotate", cm_array_rotate);
+    native!(mrb_define_cmethod, vm, array, "reject", cm_array_reject);
+    native!(mrb_define_cmethod, vm, array, "product", cm_array_product);
+    native!(mrb_define_cmethod, vm, array, "zip", cm_array_zip);
+    native!(mrb_define_cmethod, vm, array, "<=>", cm_array_spaceship);
     Ok(())
 }
