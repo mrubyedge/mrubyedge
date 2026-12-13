@@ -321,3 +321,144 @@ fn lines_works() {
     let n = eval_ok(&mut vm, "'a;b'.lines(';').size");
     assert_eq!(as_i64(&n), 2);
 }
+
+#[test]
+fn percent_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "['%d!' % 42, '%s x %d' % ['a', 3], '%-5s|' % 'ab', '%5s|' % 'ab', '%s%%' % 'a']",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "42!");
+    assert_eq!(as_str(&v[1]), "a x 3");
+    assert_eq!(as_str(&v[2]), "ab   |");
+    assert_eq!(as_str(&v[3]), "   ab|");
+    assert_eq!(as_str(&v[4]), "a%");
+    let msg = super::eval_err(&mut vm, "'%d' % []");
+    assert!(msg.contains("ArgumentError"), "{msg}");
+}
+
+#[test]
+fn prepend_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "s = 'mid'
+         r = s.prepend('pre-')
+         [s, r.object_id == s.object_id]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "pre-mid");
+    assert!(as_bool(&v[1]));
+}
+
+#[test]
+fn replace_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "s = 'old'
+         r = s.replace('new')
+         [s, r.object_id == s.object_id]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "new");
+    assert!(as_bool(&v[1]));
+}
+
+#[test]
+fn concat_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "s = 'a'
+         r = s.concat('b', 'c')
+         [s, r.object_id == s.object_id]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "abc");
+    assert!(as_bool(&v[1]));
+}
+
+#[test]
+fn hex_works() {
+    let mut vm = vm();
+    let r = eval_ok(&mut vm, "['0xFF'.hex, 'ff'.hex, '  10 '.hex, 'zz'.hex]");
+    let v = as_vec(&r);
+    assert_eq!(as_i64(&v[0]), 255);
+    assert_eq!(as_i64(&v[1]), 255);
+    assert_eq!(as_i64(&v[2]), 16);
+    assert_eq!(as_i64(&v[3]), 0);
+}
+
+#[test]
+fn oct_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "['10'.oct, '0o10'.oct, '0b101'.oct, '0x10'.oct, 'zz'.oct]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_i64(&v[0]), 8);
+    assert_eq!(as_i64(&v[1]), 8);
+    assert_eq!(as_i64(&v[2]), 5);
+    assert_eq!(as_i64(&v[3]), 16);
+    assert_eq!(as_i64(&v[4]), 0);
+}
+
+#[test]
+fn sprintf_works() {
+    let mut vm = vm();
+    let r = eval_ok(
+        &mut vm,
+        "[sprintf('%08.3f', 3.14159), sprintf('%e', 150.0), sprintf('%X', 255), sprintf('%.2s', 'héllo'), sprintf('%c', 'abc'), sprintf('%c', 65)]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "0003.142");
+    assert_eq!(as_str(&v[1]), "1.500000e+02");
+    assert_eq!(as_str(&v[2]), "FF");
+    assert_eq!(as_str(&v[3]), "hé");
+    assert_eq!(as_str(&v[4]), "a");
+    assert_eq!(as_str(&v[5]), "A");
+    let r = eval_ok(
+        &mut vm,
+        "[sprintf('%x %o %b', 255, 8, 5), sprintf('%+d % d', 5, 5)]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "ff 10 101");
+    assert_eq!(as_str(&v[1]), "+5  5");
+}
+
+#[test]
+fn format_works() {
+    let mut vm = vm();
+    let r = eval_ok(&mut vm, "format('%d/%s', 1, 'x')");
+    assert_eq!(as_str(&r), "1/x");
+    let r = eval_ok(
+        &mut vm,
+        "[format('%08.3f', -3.14159), '%06d' % -42, format('%E', 150.0)]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "-003.142");
+    assert_eq!(as_str(&v[1]), "-00042");
+    assert_eq!(as_str(&v[2]), "1.500000E+02");
+}
+
+#[test]
+fn format_edge_cases() {
+    let mut vm = vm();
+    let s = as_str(&eval_ok(&mut vm, "sprintf('%99999999999999999999d', 1)"));
+    assert_eq!(s.len(), 1_000_000, "width saturates instead of overflowing");
+    for src in [
+        "sprintf('%d')",
+        "sprintf('%d', 1, 2)",
+        "sprintf('%')",
+        "sprintf('%q', 1)",
+        "sprintf(1)",
+        "sprintf('%c', '')",
+    ] {
+        let msg = super::eval_err(&mut vm, src);
+        assert!(msg.contains("ArgumentError"), "{src} => {msg}");
+    }
+}

@@ -468,6 +468,334 @@ fn cm_string_lines(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Err
     .to_refcount_assigned())
 }
 
+/// printf-style formatter covering d/i/u/f/e/E/g/G/x/X/o/b/c/s/% with the
+/// usual `-`, `0`, `+` and space flags plus width and precision.
+///
+/// Width/precision are capped so a pathological format cannot overflow or
+/// allocate unbounded memory.
+pub(super) fn ruby_format(vm: &mut VM, fmt: &str, args: &[Rc<RObject>]) -> Result<String, Error> {
+    const MAX_FORMAT_WIDTH: usize = 1_000_000;
+    let mut out = String::new();
+    let chars: Vec<char> = fmt.chars().collect();
+    let mut ci = 0usize;
+    let mut ai = 0usize;
+    while ci < chars.len() {
+        if chars[ci] != '%' {
+            out.push(chars[ci]);
+            ci += 1;
+            continue;
+        }
+        ci += 1;
+        match chars.get(ci) {
+            None => return Err(Error::ArgumentError("trailing '%' in format".into())),
+            Some('%') => {
+                out.push('%');
+                ci += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let mut left = false;
+        let mut zero = false;
+        let mut plus = false;
+        let mut space = false;
+        while let Some(c) = chars.get(ci) {
+            match c {
+                '-' => left = true,
+                '0' => zero = true,
+                '+' => plus = true,
+                ' ' => space = true,
+                _ => break,
+            }
+            ci += 1;
+        }
+        let mut width = 0usize;
+        while let Some(c) = chars.get(ci) {
+            if c.is_ascii_digit() {
+                width = width
+                    .saturating_mul(10)
+                    .saturating_add(*c as usize - '0' as usize)
+                    .min(MAX_FORMAT_WIDTH);
+                ci += 1;
+            } else {
+                break;
+            }
+        }
+        let mut prec: Option<usize> = None;
+        if chars.get(ci) == Some(&'.') {
+            ci += 1;
+            let mut p = 0usize;
+            while let Some(c) = chars.get(ci) {
+                if c.is_ascii_digit() {
+                    p = p
+                        .saturating_mul(10)
+                        .saturating_add(*c as usize - '0' as usize)
+                        .min(MAX_FORMAT_WIDTH);
+                    ci += 1;
+                } else {
+                    break;
+                }
+            }
+            prec = Some(p);
+        }
+        let spec = *chars
+            .get(ci)
+            .ok_or_else(|| Error::ArgumentError("malformed format string".into()))?;
+        ci += 1;
+
+        let arg = match args.get(ai) {
+            Some(a) => a.clone(),
+            None => return Err(Error::ArgumentError("too few arguments for format".into())),
+        };
+        ai += 1;
+
+        let numeric = matches!(
+            spec,
+            'd' | 'i' | 'u' | 'f' | 'e' | 'E' | 'g' | 'G' | 'x' | 'X' | 'o' | 'b'
+        );
+        let mut body = match spec {
+            'd' | 'i' | 'u' => {
+                let n = i64::try_from(arg.as_ref())
+                    .map_err(|_| Error::ArgumentError("expected Integer".into()))?;
+                let mag = n.unsigned_abs().to_string();
+                let sign = if n < 0 {
+                    "-"
+                } else if plus {
+                    "+"
+                } else if space {
+                    " "
+                } else {
+                    ""
+                };
+                format!("{sign}{mag}")
+            }
+            'f' => {
+                let v = f64::try_from(arg.as_ref())
+                    .map_err(|_| Error::ArgumentError("expected Float".into()))?;
+                let s = format!("{:.*}", prec.unwrap_or(6), v);
+                decorate_sign(&s, plus, space)
+            }
+            'e' | 'E' => {
+                let v = f64::try_from(arg.as_ref())
+                    .map_err(|_| Error::ArgumentError("expected Float".into()))?;
+                let s = format!("{:.*e}", prec.unwrap_or(6), v);
+                let styled = expand_exponent(&s);
+                if spec == 'E' {
+                    styled.to_uppercase()
+                } else {
+                    styled
+                }
+            }
+            'g' | 'G' => {
+                let v = f64::try_from(arg.as_ref())
+                    .map_err(|_| Error::ArgumentError("expected Float".into()))?;
+                decorate_sign(&format!("{v}"), plus, space)
+            }
+            'x' => base_int(&arg, plus, space, |n| format!("{n:x}"))?,
+            'X' => base_int(&arg, plus, space, |n| format!("{n:X}"))?,
+            'o' => base_int(&arg, plus, space, |n| format!("{n:o}"))?,
+            'b' => base_int(&arg, plus, space, |n| format!("{n:b}"))?,
+            'c' => match &arg.value {
+                RValue::Integer(n) => char::from_u32(*n as u32)
+                    .map(|c| c.to_string())
+                    .ok_or_else(|| Error::ArgumentError("invalid codepoint".into()))?,
+                RValue::String(_, _) => to_display(vm, &arg)?
+                    .chars()
+                    .next()
+                    .map(|c| c.to_string())
+                    .ok_or_else(|| Error::ArgumentError("invalid character".into()))?,
+                _ => return Err(Error::ArgumentError("%c needs an Integer or String".into())),
+            },
+            's' => {
+                let mut s = to_display(vm, &arg)?;
+                if let Some(p) = prec {
+                    // Truncate by characters, never splitting a UTF-8 char.
+                    s = s.chars().take(p).collect();
+                }
+                s
+            }
+            other => {
+                return Err(Error::ArgumentError(format!(
+                    "unsupported format specifier %{other}"
+                )));
+            }
+        };
+
+        if body.chars().count() < width {
+            let cur = body.chars().count();
+            let pad = width - cur;
+            if left {
+                body.push_str(&" ".repeat(pad));
+            } else if zero && numeric {
+                let (head, rest) = split_sign(&body);
+                body = format!("{}{}{}", head, "0".repeat(pad), rest);
+            } else {
+                body = format!("{}{}", " ".repeat(pad), body);
+            }
+        }
+        out.push_str(&body);
+    }
+    if ai < args.len() {
+        return Err(Error::ArgumentError("too many arguments for format".into()));
+    }
+    Ok(out)
+}
+
+fn split_sign(s: &str) -> (&str, &str) {
+    match s.as_bytes().first() {
+        Some(b'-') | Some(b'+') | Some(b' ') => s.split_at(1),
+        _ => ("", s),
+    }
+}
+
+fn decorate_sign(s: &str, plus: bool, space: bool) -> String {
+    if s.starts_with('-') {
+        return s.to_string();
+    }
+    if plus {
+        format!("+{s}")
+    } else if space {
+        format!(" {s}")
+    } else {
+        s.to_string()
+    }
+}
+
+fn expand_exponent(s: &str) -> String {
+    // Rust: 1.5e2 -> Ruby style: 1.500000e+02
+    match s.split_once('e') {
+        Some((mantissa, exp)) => {
+            let (sign, digits) = match exp.strip_prefix('-') {
+                Some(d) => ("-", d),
+                None => ("+", exp),
+            };
+            let padded = format!("{digits:0>2}");
+            format!("{mantissa}e{sign}{padded}")
+        }
+        None => s.to_string(),
+    }
+}
+
+fn base_int(
+    arg: &Rc<RObject>,
+    plus: bool,
+    space: bool,
+    render: impl Fn(u64) -> String,
+) -> Result<String, Error> {
+    let n =
+        i64::try_from(arg.as_ref()).map_err(|_| Error::ArgumentError("expected Integer".into()))?;
+    let sign = if n < 0 {
+        "-"
+    } else if plus {
+        "+"
+    } else if space {
+        " "
+    } else {
+        ""
+    };
+    Ok(format!("{sign}{}", render(n.unsigned_abs())))
+}
+
+// String#%(arg): printf-style interpolation; pass an Array for several slots.
+fn cm_string_percent(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let fmt = self_string(vm)?;
+    let values: Vec<Rc<RObject>> = match args.first() {
+        Some(a) => match &a.value {
+            RValue::Array(_) => {
+                Vec::try_from(a.as_ref()).map_err(|_| Error::ArgumentError("bad array".into()))?
+            }
+            _ => vec![a.clone()],
+        },
+        None => return Err(Error::ArgumentError("no argument for format".into())),
+    };
+    let text = ruby_format(vm, &fmt, &values)?;
+    Ok(Rc::new(RObject::string(text)))
+}
+
+// Kernel#sprintf / Kernel#format.
+fn cm_kernel_format(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let fmt = match args.first().map(|a| &a.value) {
+        Some(RValue::String(b, _)) => String::from_utf8_lossy(&b.borrow()).to_string(),
+        _ => {
+            return Err(Error::ArgumentError(
+                "format template must be a String".into(),
+            ));
+        }
+    };
+    let text = ruby_format(vm, &fmt, &args[1..])?;
+    Ok(Rc::new(RObject::string(text)))
+}
+
+// String#prepend(*others): destructive head-append; returns self.
+fn cm_string_prepend(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let this = vm.getself()?;
+    let mut prefix = String::new();
+    for a in args {
+        prefix.push_str(&to_display(vm, a)?);
+    }
+    match &this.value {
+        RValue::String(bytes, _) => {
+            let mut merged = prefix.into_bytes();
+            merged.extend_from_slice(&bytes.borrow());
+            *bytes.borrow_mut() = merged;
+        }
+        _ => return Err(Error::RuntimeError("receiver is not a String".into())),
+    }
+    Ok(this)
+}
+
+// String#replace(other): swaps the whole content; returns self.
+fn cm_string_replace(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let this = vm.getself()?;
+    let other = arg_string(args, 0)?;
+    match &this.value {
+        RValue::String(bytes, _) => *bytes.borrow_mut() = other.into_bytes(),
+        _ => return Err(Error::RuntimeError("receiver is not a String".into())),
+    }
+    Ok(this)
+}
+
+// String#concat(*objs): destructive tail-append of each argument; returns self.
+fn cm_string_concat(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let this = vm.getself()?;
+    let mut extra = Vec::new();
+    for a in args {
+        extra.extend_from_slice(to_display(vm, a)?.as_bytes());
+    }
+    match &this.value {
+        RValue::String(bytes, _) => bytes.borrow_mut().extend_from_slice(&extra),
+        _ => return Err(Error::RuntimeError("receiver is not a String".into())),
+    }
+    Ok(this)
+}
+
+// String#hex: leading-whitespace tolerant hexadecimal; 0 when unparsable.
+fn cm_string_hex(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let s = self_string(vm)?.trim().to_string();
+    let body = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(&s);
+    let value = i64::from_str_radix(body.trim_start_matches('+'), 16).unwrap_or(0);
+    Ok(RObject::integer_rc(value))
+}
+
+// String#oct: 0x/0b/0o prefixes, otherwise base-8; 0 when unparsable.
+fn cm_string_oct(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let s = self_string(vm)?.trim().to_string();
+    let (radix, body) = if let Some(b) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        (16, b)
+    } else if let Some(b) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
+        (2, b)
+    } else if let Some(b) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
+        (8, b)
+    } else {
+        (8, s.as_str())
+    };
+    let value = i64::from_str_radix(body, radix).unwrap_or(0);
+    Ok(RObject::integer_rc(value))
+}
+
 pub(crate) fn register(vm: &mut VM) -> Result<(), Error> {
     let string = class_rc(vm, "String")?;
     native!(mrb_define_cmethod, vm, string, "reverse", cm_string_reverse);
@@ -533,5 +861,15 @@ pub(crate) fn register(vm: &mut VM) -> Result<(), Error> {
         cm_string_each_line
     );
     native!(mrb_define_cmethod, vm, string, "lines", cm_string_lines);
+    native!(mrb_define_cmethod, vm, string, "%", cm_string_percent);
+    native!(mrb_define_cmethod, vm, string, "prepend", cm_string_prepend);
+    native!(mrb_define_cmethod, vm, string, "replace", cm_string_replace);
+    native!(mrb_define_cmethod, vm, string, "concat", cm_string_concat);
+    native!(mrb_define_cmethod, vm, string, "hex", cm_string_hex);
+    native!(mrb_define_cmethod, vm, string, "oct", cm_string_oct);
+
+    let object = class_rc(vm, "Object")?;
+    native!(mrb_define_cmethod, vm, object, "sprintf", cm_kernel_format);
+    native!(mrb_define_cmethod, vm, object, "format", cm_kernel_format);
     Ok(())
 }
