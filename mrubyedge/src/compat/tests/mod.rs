@@ -15,7 +15,9 @@ mod math;
 mod numeric;
 mod object_ext;
 mod proc_ext_test;
+mod range_extras;
 mod string;
+mod symbol_ext;
 
 pub(crate) fn vm() -> VM {
     let mut vm = VM::empty();

@@ -10,7 +10,9 @@ mod math;
 mod numeric;
 mod object_ext;
 mod proc_ext;
+mod range_extras;
 mod string;
+mod symbol_ext;
 mod util;
 
 #[cfg(test)]
@@ -84,7 +86,9 @@ pub fn register(vm: &mut VM) -> Result<(), Error> {
     numeric::register(vm)?;
     object_ext::register(vm)?;
     proc_ext::register(vm)?;
+    range_extras::register(vm)?;
     string::register(vm)?;
+    symbol_ext::register(vm)?;
     enumerable::register(vm)?;
     hash::register(vm)?;
     exceptions::register(vm)?;
