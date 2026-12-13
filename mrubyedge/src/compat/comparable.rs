@@ -9,6 +9,8 @@ use crate::yamrb::prelude::module::mrb_include_module;
 use crate::yamrb::value::RObject;
 use crate::yamrb::vm::VM;
 
+type CMethod = fn(&mut VM, &[Rc<RObject>]) -> Result<Rc<RObject>, Error>;
+
 /// Result of `<=>` as a Rust ordering; None means incomparable.
 fn cmp(vm: &mut VM, other: &Rc<RObject>) -> Result<Option<i64>, Error> {
     let this = vm.getself()?;
@@ -97,10 +99,7 @@ fn cmp_pair(vm: &mut VM, a: &Rc<RObject>, b: &Rc<RObject>) -> Result<Option<i64>
 
 pub(crate) fn register(vm: &mut VM) -> Result<(), Error> {
     let comparable = vm.define_module("Comparable", None);
-    let defs: &[(
-        &str,
-        fn(&mut VM, &[Rc<RObject>]) -> Result<Rc<RObject>, Error>,
-    )] = &[
+    let defs: &[(&str, CMethod)] = &[
         ("<", cm_comparable_lt),
         ("<=", cm_comparable_le),
         (">", cm_comparable_gt),

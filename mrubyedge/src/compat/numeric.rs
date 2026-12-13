@@ -306,9 +306,7 @@ fn cm_integer_digits(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
     if n < 0 {
         return Err(Error::ArgumentError("negative number".into()));
     }
-    let base = if block_of(args).is_some() {
-        10
-    } else if args.is_empty() {
+    let base = if args.is_empty() || block_of(args).is_some() {
         10
     } else {
         arg_i64(args, 0)?
@@ -391,9 +389,7 @@ fn cm_numeric_coerce(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
 /// matching Ruby (e.g. `15.5.round(-1) == 20`).
 fn float_round_mode(vm: &mut VM, args: &[Rc<RObject>], mode: u8) -> Result<Rc<RObject>, Error> {
     let v = float_of(vm)?;
-    let digits = if block_of(args).is_some() {
-        0
-    } else if args.is_empty() {
+    let digits = if args.is_empty() || block_of(args).is_some() {
         0
     } else {
         arg_i64(args, 0)?
@@ -445,9 +441,7 @@ fn cm_float_truncate(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
 // Integer#round(n = 0): n <= 0 keeps integers; n > 0 returns self unchanged.
 fn cm_integer_round(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
-    let digits = if block_of(args).is_some() {
-        0
-    } else if args.is_empty() {
+    let digits = if args.is_empty() || block_of(args).is_some() {
         0
     } else {
         arg_i64(args, 0)?

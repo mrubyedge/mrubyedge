@@ -12,6 +12,8 @@ use crate::yamrb::vm::VM;
 
 use super::pos_args;
 
+type CMethod = fn(&mut VM, &[Rc<RObject>]) -> Result<Rc<RObject>, Error>;
+
 fn sym_string(vm: &mut VM) -> Result<String, Error> {
     let this = vm.getself()?;
     let s = mrb_funcall(vm, Some(this), "to_s", &[])?;
@@ -97,10 +99,7 @@ pub(crate) fn register(vm: &mut VM) -> Result<(), Error> {
         mrb_include_module(&symbol, m.clone())?;
     }
 
-    let defs: &[(
-        &str,
-        fn(&mut VM, &[Rc<RObject>]) -> Result<Rc<RObject>, Error>,
-    )] = &[
+    let defs: &[(&str, CMethod)] = &[
         ("length", cm_symbol_length),
         ("size", cm_symbol_length),
         ("upcase", cm_symbol_upcase),

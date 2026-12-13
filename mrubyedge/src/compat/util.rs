@@ -5,10 +5,6 @@ use std::rc::Rc;
 use crate::Error;
 use crate::yamrb::value::{RClass, RObject, RValue};
 
-pub(crate) fn nil() -> Rc<RObject> {
-    RObject::nil_rc()
-}
-
 pub(crate) fn ret_bool(b: bool) -> Rc<RObject> {
     RObject::boolean_rc(b)
 }

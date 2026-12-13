@@ -37,10 +37,9 @@ fn enumerable_survives_ruby_extension() {
 
 #[test]
 fn comparable_still_mixes_after_reopen() {
-    let mut vm = vm();
-    let mut fresh = super::vm();
+    let mut vm = super::vm();
     let r = eval_ok(
-        &mut fresh,
+        &mut vm,
         "class Rank
            include Comparable
            def initialize(v)
