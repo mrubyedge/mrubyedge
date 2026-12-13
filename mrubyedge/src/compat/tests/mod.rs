@@ -6,6 +6,7 @@ use std::rc::Rc;
 use crate::yamrb::value::RObject;
 use crate::yamrb::vm::VM;
 
+mod array;
 mod comparable;
 mod exceptions;
 mod math;
