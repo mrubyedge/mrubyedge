@@ -3,17 +3,72 @@
 
 mod comparable;
 mod exceptions;
+mod math;
+mod numeric;
 mod util;
 
 #[cfg(test)]
 mod tests;
 
+use std::rc::Rc;
+
 use crate::Error;
+use crate::yamrb::helpers::mrb_call_block;
+use crate::yamrb::value::{RObject, RValue};
 use crate::yamrb::vm::VM;
+
+/// Outcome of running a user block from a compat iterator.
+pub(crate) enum BlockResult {
+    /// The block returned normally with this value.
+    Value(Rc<RObject>),
+    /// The block executed `break v`; the iterator must stop and return v.
+    Broke(Rc<RObject>),
+}
+
+/// Runs a block like a prelude iterator, translating `break v` into
+/// `BlockResult::Broke` instead of letting the Break error escape the native
+/// method. Consumes the pending exception, mirroring `each`/`times`.
+pub(crate) fn call_block_catch_break(
+    vm: &mut VM,
+    block: &Rc<RObject>,
+    args: &[Rc<RObject>],
+) -> Result<BlockResult, Error> {
+    match mrb_call_block(vm, block.clone(), None, args, 0) {
+        Ok(v) => Ok(BlockResult::Value(v)),
+        Err(Error::Break(v)) => {
+            vm.exception.take();
+            vm.break_landing.take();
+            Ok(BlockResult::Broke(v))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The caller's block rides as the trailing argument in this VM, as a Proc.
+pub(crate) fn block_of(args: &[Rc<RObject>]) -> Option<Rc<RObject>> {
+    args.last()
+        .filter(|a| matches!(&a.value, RValue::Proc(_)))
+        .cloned()
+}
+
+/// Positional-only view of the arguments (trailing block stripped).
+pub(crate) fn pos_args(args: &[Rc<RObject>]) -> &[Rc<RObject>] {
+    match block_of(args) {
+        Some(_) => &args[..args.len() - 1],
+        None => args,
+    }
+}
+
+/// The trailing block, or an ArgumentError when none was given.
+pub(crate) fn need_block(args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    block_of(args).ok_or_else(|| Error::ArgumentError("no block given".into()))
+}
 
 /// Registers the compatibility classes and methods on `vm`.
 pub fn register(vm: &mut VM) -> Result<(), Error> {
+    math::register(vm)?;
     comparable::register(vm)?;
+    numeric::register(vm)?;
     exceptions::register(vm)?;
     Ok(())
 }

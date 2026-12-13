@@ -56,3 +56,13 @@ pub(crate) fn class_rc(vm: &crate::yamrb::vm::VM, name: &str) -> Result<Rc<RClas
         _ => Err(Error::NameError(name.to_string())),
     }
 }
+
+macro_rules! native {
+    ($kind:ident, $vm:expr, $target:expr, $name:expr, $func:expr) => {{
+        #[allow(clippy::redundant_clone)]
+        let target = $target.clone();
+        $kind($vm, target, $name, Box::new($func));
+    }};
+}
+
+pub(crate) use native;

@@ -8,6 +8,8 @@ use crate::yamrb::vm::VM;
 
 mod comparable;
 mod exceptions;
+mod math;
+mod numeric;
 
 pub(crate) fn vm() -> VM {
     let mut vm = VM::empty();
