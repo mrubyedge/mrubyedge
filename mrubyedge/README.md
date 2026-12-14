@@ -145,7 +145,8 @@ returns an error whose message names the missing `bigint` feature from
 division and `%` keep their existing truncating semantics, and big integers
 follow the same rule. BigInt division by zero raises `ZeroDivisionError`,
 whereas plain Integer division still panics. Bitwise operators, shifts, `chr`
-and `times` on large big integers remain unsupported.
+and `times` on large big integers remain unsupported. Enabling `ruby-compat`
+without `bigint` keeps `succ`/`pred` raising `RangeError` on `i64` overflow.
 
 ## Use Cases
 

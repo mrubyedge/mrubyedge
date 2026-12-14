@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use num_bigint::{BigInt, Sign};
-#[cfg(feature = "ruby-compat")]
+#[cfg(all(feature = "bigint", feature = "ruby-compat"))]
 use num_traits::Zero;
 use num_traits::{Num, ToPrimitive};
 
@@ -31,7 +31,7 @@ pub(crate) fn result(n: BigInt) -> Rc<RObject> {
 }
 
 /// The operand as a BigInt when it is an Integer or BigInt.
-#[cfg(feature = "ruby-compat")]
+#[cfg(all(feature = "bigint", feature = "ruby-compat"))]
 pub(crate) fn as_bigint(v: &RValue) -> Option<BigInt> {
     match v {
         RValue::Integer(n) => Some(BigInt::from(*n)),
@@ -41,7 +41,7 @@ pub(crate) fn as_bigint(v: &RValue) -> Option<BigInt> {
 }
 
 /// Floored division and modulo, matching Ruby's `divmod`/`modulo` semantics.
-#[cfg(feature = "ruby-compat")]
+#[cfg(all(feature = "bigint", feature = "ruby-compat"))]
 pub(crate) fn floored_div_rem(a: &BigInt, b: &BigInt) -> (BigInt, BigInt) {
     let q = a / b;
     let r = a - &q * b;

@@ -614,6 +614,13 @@ a = 99999999999999999999999
         }
 
         #[test]
+        fn compat_pow_with_negative_modulus_uses_truncated_remainders() {
+            let arr = compat_array("[2.pow(3, -5), (-2).pow(3, -5)]");
+            assert_eq!(value_to_bigint(&arr[0].value), BigInt::from(3));
+            assert_eq!(value_to_bigint(&arr[1].value), BigInt::from(-3));
+        }
+
+        #[test]
         fn compat_huge_iteration_methods_report_range_errors() {
             for code in [
                 "a = 99999999999999999999999; a.upto(a + 1) { |i| i }",
