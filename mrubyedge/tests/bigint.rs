@@ -163,6 +163,192 @@ a == b
         let big = RObject::bigint(Rc::new(parse(10, "42")));
         assert_eq!(big.as_eq_value(), RObject::integer(42).as_eq_value());
     }
+
+    fn run_int(code: &'static str) -> i64 {
+        run(code).as_ref().try_into().unwrap()
+    }
+
+    fn run_bool(code: &'static str) -> bool {
+        run(code).as_ref().try_into().unwrap()
+    }
+
+    #[test]
+    fn arithmetic_between_bigints() {
+        let a = parse(10, "99999999999999999999999");
+        let b = parse(10, "12345678901234567890");
+        let binary = mrbc_compile(
+            "bigint_ops",
+            "a = 99999999999999999999999; b = 12345678901234567890; [a+b, a-b, a*b, a/b]",
+        );
+        let mut rite = mrubyedge::rite::load(&binary).unwrap();
+        let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
+        let result = vm.run().unwrap();
+        let arr = match &result.value {
+            RValue::Array(arr) => arr.borrow().clone(),
+            other => panic!("expected array, got {:?}", other),
+        };
+        let expected = [&a + &b, &a - &b, &a * &b, &a / &b];
+        for (got, exp) in arr.iter().zip(expected.iter()) {
+            match &got.value {
+                RValue::BigInt(n) => assert_eq!(n.as_ref(), exp),
+                other => panic!("expected bigint, got {:?}", other),
+            }
+        }
+    }
+
+    #[test]
+    fn arithmetic_mixes_bigint_and_integer() {
+        assert_eq!(
+            run_bigint("1 + 99999999999999999999999"),
+            BigInt::from(1) + parse(10, "99999999999999999999999")
+        );
+        assert_eq!(
+            run_bigint("99999999999999999999999 - 1"),
+            parse(10, "99999999999999999999999") - BigInt::from(1)
+        );
+        assert_eq!(
+            run_bigint("2 * 99999999999999999999999"),
+            BigInt::from(2) * parse(10, "99999999999999999999999")
+        );
+        assert_eq!(
+            run_bigint("99999999999999999999999 / 3"),
+            parse(10, "99999999999999999999999") / BigInt::from(3)
+        );
+        assert_eq!(
+            run_bigint("99999999999999999999999 / 99999999999999999999999"),
+            BigInt::from(1)
+        );
+    }
+
+    #[test]
+    fn integer_overflow_promotes_to_bigint() {
+        let cases = [
+            ("(2 ** 62) + (2 ** 62)", BigInt::from(2).pow(63)),
+            (
+                "((0 - (2 ** 62)) - (2 ** 62)) - 1",
+                -BigInt::from(2).pow(63) - BigInt::from(1),
+            ),
+            ("(2 ** 31) * (2 ** 31) * 2", BigInt::from(2).pow(63)),
+        ];
+        for (code, expected) in cases {
+            assert_eq!(run_bigint(code), expected, "code: {code}");
+        }
+    }
+
+    #[test]
+    fn bigint_division_truncates_toward_zero() {
+        let a = -parse(10, "99999999999999999999999");
+        let b = parse(10, "12345678901234567890");
+        assert_eq!(
+            run_bigint("-99999999999999999999999 / 12345678901234567890"),
+            &a / &b
+        );
+        assert!(run_bool(
+            "(-99999999999999999999999 / 12345678901234567890) * 12345678901234567890 >= -99999999999999999999999"
+        ));
+    }
+
+    #[test]
+    fn bigint_division_by_zero_raises() {
+        for code in [
+            "99999999999999999999999 / 0",
+            "99999999999999999999999 / (99999999999999999999999 - 99999999999999999999999)",
+        ] {
+            let binary = mrbc_compile("bigint_div0", code);
+            let mut rite = mrubyedge::rite::load(&binary).unwrap();
+            let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
+            let err = vm.run().unwrap_err();
+            let err = err.downcast_ref::<mrubyedge::Error>().unwrap();
+            assert!(
+                matches!(err, mrubyedge::Error::ZeroDivisionError),
+                "unexpected error: {:?}",
+                err
+            );
+        }
+    }
+
+    #[test]
+    fn bigint_modulo_matches_integer_truncation() {
+        let a = parse(10, "99999999999999999999999");
+        let b = parse(10, "12345678901234567890");
+        assert_eq!(
+            run_bigint("99999999999999999999999 % 12345678901234567890"),
+            &a % &b
+        );
+        assert_eq!(
+            run_bigint("-99999999999999999999999 % 12345678901234567890"),
+            -&a % &b
+        );
+        assert_eq!(
+            run_bigint("12345678901234567890 % 99999999999999999999999"),
+            &b % &a
+        );
+        assert_eq!(run_int("5 % 2"), 1);
+        assert_eq!(run_int("-5 % 3"), -2);
+    }
+
+    #[test]
+    fn pow_promotes_when_i64_overflows() {
+        assert_eq!(run_bigint("2 ** 100"), BigInt::from(2).pow(100));
+        assert_eq!(run_int("2 ** 10"), 1024);
+        assert_eq!(
+            run_bigint("(99999999999999999999999) ** 2"),
+            parse(10, "99999999999999999999999").pow(2)
+        );
+        let f = match &run("2 ** -1").value {
+            RValue::Float(f) => *f,
+            other => panic!("expected float, got {:?}", other),
+        };
+        assert_eq!(f, 0.5);
+    }
+
+    #[test]
+    fn comparisons_with_bigints() {
+        let cases = [
+            ("99999999999999999999999 > 99999999999999999999998", true),
+            ("99999999999999999999999 < 99999999999999999999998", false),
+            ("99999999999999999999999 >= 99999999999999999999999", true),
+            ("99999999999999999999999 <= 99999999999999999999998", false),
+            ("99999999999999999999999 == 99999999999999999999999", true),
+            ("99999999999999999999999 == 1", false),
+            ("1 < 99999999999999999999999", true),
+            ("99999999999999999999999 > 1", true),
+            ("99999999999999999999999 < 9.5", false),
+            ("99999999999999999999999 > 9.5", true),
+            ("9.5 < 99999999999999999999999", true),
+            ("9.5 > 99999999999999999999999", false),
+        ];
+        for (code, expected) in cases {
+            assert_eq!(run_bool(code), expected, "code: {code}");
+        }
+    }
+
+    #[test]
+    fn spaceship_orders_bigints() {
+        assert_eq!(
+            run_int("99999999999999999999999 <=> 99999999999999999999998"),
+            1
+        );
+        assert_eq!(
+            run_int("99999999999999999999999 <=> 99999999999999999999999"),
+            0
+        );
+        assert_eq!(run_int("1 <=> 99999999999999999999999"), -1);
+        assert_eq!(run_int("99999999999999999999999 <=> 9.5"), 1);
+        assert_eq!(run_int("9.5 <=> 99999999999999999999999"), -1);
+    }
+
+    #[test]
+    fn unary_minus_and_abs() {
+        assert_eq!(
+            run_bigint("-99999999999999999999999"),
+            -parse(10, "99999999999999999999999")
+        );
+        assert_eq!(
+            run_bigint("(-99999999999999999999999).abs"),
+            parse(10, "99999999999999999999999")
+        );
+    }
 }
 
 #[cfg(not(feature = "bigint"))]

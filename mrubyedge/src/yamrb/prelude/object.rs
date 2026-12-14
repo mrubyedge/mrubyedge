@@ -205,16 +205,16 @@ pub fn mrb_kernel_debug(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject
 // recurse back into this function) resolves.
 pub fn mrb_object_is_equal(vm: &mut VM, lhs: Rc<RObject>, rhs: Rc<RObject>) -> Rc<RObject> {
     let structural = || RObject::boolean_rc(lhs.as_eq_value() == rhs.as_eq_value());
-    let primitive = |o: &Rc<RObject>| {
-        matches!(
-            o.value,
-            RValue::Integer(_)
-                | RValue::Float(_)
-                | RValue::String(..)
-                | RValue::Bool(_)
-                | RValue::Nil
-                | RValue::Symbol(_)
-        )
+    let primitive = |o: &Rc<RObject>| match &o.value {
+        RValue::Integer(_)
+        | RValue::Float(_)
+        | RValue::String(..)
+        | RValue::Bool(_)
+        | RValue::Nil
+        | RValue::Symbol(_) => true,
+        #[cfg(feature = "bigint")]
+        RValue::BigInt(_) => true,
+        _ => false,
     };
     if primitive(&lhs) && primitive(&rhs) {
         return structural();
@@ -280,6 +280,21 @@ pub fn mrb_object_compare(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObjec
 
     use ValueEquality::*;
     let result = match (&lhs_val, &rhs_val) {
+        #[cfg(feature = "bigint")]
+        (BigInt(_), _) | (_, BigInt(_)) => {
+            return match crate::yamrb::bigint::compare(&lhs.value, &rhs.value) {
+                Some(ord) => Ok(RObject::integer_rc(if ord.is_lt() {
+                    -1
+                } else if ord.is_gt() {
+                    1
+                } else {
+                    0
+                })),
+                None => Err(Error::ArgumentError(
+                    "comparison of incompatible types".to_string(),
+                )),
+            };
+        }
         (Integer(a), Integer(b)) => {
             if a < b {
                 -1

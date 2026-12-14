@@ -1,10 +1,11 @@
+use std::cmp::Ordering;
 use std::rc::Rc;
 
 use num_bigint::{BigInt, Sign};
 use num_traits::{Num, ToPrimitive};
 
 use crate::Error;
-use crate::yamrb::value::RObject;
+use crate::yamrb::value::{RObject, RValue};
 
 /// Converts a BigInt to f64, saturating at the signed infinity when the
 /// magnitude overflows (never NaN, never panic).
@@ -21,6 +22,47 @@ pub(crate) fn to_f64(b: &BigInt) -> f64 {
 /// Builds an Integer-class object that carries a big integer.
 pub(crate) fn result(n: BigInt) -> Rc<RObject> {
     RObject::bigint(Rc::new(n)).to_refcount_assigned()
+}
+
+pub(crate) fn add_i64(l: i64, r: i64) -> Rc<RObject> {
+    match l.checked_add(r) {
+        Some(n) => RObject::integer_rc(n),
+        None => result(BigInt::from(l) + BigInt::from(r)),
+    }
+}
+
+pub(crate) fn sub_i64(l: i64, r: i64) -> Rc<RObject> {
+    match l.checked_sub(r) {
+        Some(n) => RObject::integer_rc(n),
+        None => result(BigInt::from(l) - BigInt::from(r)),
+    }
+}
+
+pub(crate) fn mul_i64(l: i64, r: i64) -> Rc<RObject> {
+    match l.checked_mul(r) {
+        Some(n) => RObject::integer_rc(n),
+        None => result(BigInt::from(l) * BigInt::from(r)),
+    }
+}
+
+pub(crate) fn neg_i64(n: i64) -> Rc<RObject> {
+    match n.checked_neg() {
+        Some(v) => RObject::integer_rc(v),
+        None => result(-BigInt::from(n)),
+    }
+}
+
+/// Ordering for numeric pairs that involve a big integer. `None` for
+/// non-numeric operands or NaN floats.
+pub(crate) fn compare(l: &RValue, r: &RValue) -> Option<Ordering> {
+    match (l, r) {
+        (RValue::BigInt(a), RValue::BigInt(b)) => Some(a.as_ref().cmp(b.as_ref())),
+        (RValue::BigInt(a), RValue::Integer(b)) => Some(a.as_ref().cmp(&BigInt::from(*b))),
+        (RValue::Integer(a), RValue::BigInt(b)) => Some(BigInt::from(*a).cmp(b.as_ref())),
+        (RValue::BigInt(a), RValue::Float(b)) => to_f64(a).partial_cmp(b),
+        (RValue::Float(a), RValue::BigInt(b)) => a.partial_cmp(&to_f64(b)),
+        _ => None,
+    }
 }
 
 /// Decodes an IREP_TT_BIGINT payload: `[base:i8][digits]`. A negative base
