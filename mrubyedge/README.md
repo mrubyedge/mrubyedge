@@ -99,6 +99,26 @@ after `VM::run` or `VM::eval_rite` returns an error. `VM::backtrace()` captures 
 currently executing Ruby stack instead. Source locations require debug bytecode;
 the default `mruby-compiler2-sys` compilation API does not emit a `DBG` section.
 
+## Opt-in Ruby standard-library compatibility
+
+The `ruby-compat` Cargo feature adds an optional layer of Ruby
+standard-library methods that the core prelude does not implement, such as
+`String#gsub`, `Array#take`, `Enumerable#filter_map`, `Comparable`, `Math` and
+the standard exception subclasses. The feature is off by default and leaves the
+core VM unchanged. Register the layer after building a VM:
+
+```toml
+[dependencies]
+mrubyedge = { version = "2.1.0", features = ["ruby-compat"] }
+```
+
+```rust
+use mrubyedge::yamrb::vm;
+
+let mut vm = vm::VM::empty();
+mrubyedge::compat::register(&mut vm)?;
+```
+
 ## Use Cases
 
 - **Embedded Systems**: Run Ruby in resource-constrained devices
