@@ -94,8 +94,13 @@ pub(crate) fn initialize_integer(vm: &mut VM) {
 }
 
 fn mrb_integer_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: i64 = vm.getself()?.as_ref().try_into()?;
-    Ok(Rc::new(RObject::string(this.to_string())))
+    let this = vm.getself()?;
+    match &this.value {
+        RValue::Integer(n) => Ok(Rc::new(RObject::string(n.to_string()))),
+        #[cfg(feature = "bigint")]
+        RValue::BigInt(b) => Ok(Rc::new(RObject::string(b.to_string()))),
+        _ => Err(Error::TypeMismatch),
+    }
 }
 
 fn mrb_integer_times(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
@@ -236,8 +241,13 @@ fn mrb_integer_to_i(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
 }
 
 fn mrb_integer_to_f(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: i64 = vm.getself()?.as_ref().try_into()?;
-    Ok(Rc::new(RObject::float(this as f64)))
+    let this = vm.getself()?;
+    match &this.value {
+        RValue::Integer(n) => Ok(Rc::new(RObject::float(*n as f64))),
+        #[cfg(feature = "bigint")]
+        RValue::BigInt(b) => Ok(Rc::new(RObject::float(crate::yamrb::bigint::to_f64(b)))),
+        _ => Err(Error::TypeMismatch),
+    }
 }
 
 fn mrb_integer_chr(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {

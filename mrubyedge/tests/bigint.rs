@@ -68,6 +68,101 @@ mod enabled {
         let same_class: bool = same_class.as_ref().try_into().unwrap();
         assert!(same_class);
     }
+
+    fn run_string(code: &'static str) -> String {
+        run(code).as_ref().try_into().unwrap()
+    }
+
+    #[test]
+    fn to_s_and_inspect_are_decimal() {
+        let positive = "99999999999999999999999";
+        assert_eq!(run_string("(99999999999999999999999).to_s"), positive);
+        assert_eq!(run_string("(99999999999999999999999).inspect"), positive);
+        assert_eq!(
+            run_string("(-99999999999999999999999).to_s"),
+            format!("-{}", positive)
+        );
+        assert_eq!(
+            run_string("(0x1fffffffffffffff0000000000).to_s"),
+            parse(16, "1fffffffffffffff0000000000").to_string()
+        );
+    }
+
+    #[test]
+    fn to_i_returns_the_same_integer() {
+        let same: bool = run("a = 99999999999999999999999; a.to_i == a")
+            .as_ref()
+            .try_into()
+            .unwrap();
+        assert!(same);
+    }
+
+    #[test]
+    fn to_f_converts_finite_values() {
+        let f = match &run("(99999999999999999999999).to_f").value {
+            RValue::Float(f) => *f,
+            other => panic!("expected float, got {:?}", other),
+        };
+        assert!(f.is_finite());
+        assert_eq!(f, 1e23);
+    }
+
+    #[test]
+    fn to_f_saturates_instead_of_panicking() {
+        let huge: Rc<BigInt> = Rc::new(BigInt::from(1) << 2000usize);
+        let f = f64::try_from(
+            RObject::bigint(huge.clone())
+                .to_refcount_assigned()
+                .as_ref(),
+        )
+        .unwrap();
+        assert_eq!(f, f64::INFINITY);
+        let f = f64::try_from(
+            RObject::bigint(Rc::new(-huge.as_ref()))
+                .to_refcount_assigned()
+                .as_ref(),
+        )
+        .unwrap();
+        assert_eq!(f, f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn bigints_work_as_hash_keys() {
+        let value: i64 = run(r#"
+a = 99999999999999999999999
+b = 99999999999999999999999
+h = { a => 42 }
+h[b]
+"#)
+        .as_ref()
+        .try_into()
+        .unwrap();
+        assert_eq!(value, 42);
+
+        let value: i64 = run(r#"
+h = { -99999999999999999999999 => 7 }
+h[-99999999999999999999999]
+"#)
+        .as_ref()
+        .try_into()
+        .unwrap();
+        assert_eq!(value, 7);
+    }
+
+    #[test]
+    fn equal_bigints_compare_equal() {
+        let eq: bool = run(r#"
+a = 99999999999999999999999
+b = 99999999999999999999999
+a == b
+"#)
+        .as_ref()
+        .try_into()
+        .unwrap();
+        assert!(eq);
+        let big = RObject::bigint(Rc::new(parse(10, "42")));
+        assert_eq!(big.as_eq_value(), RObject::integer(42).as_eq_value());
+    }
 }
 
 #[cfg(not(feature = "bigint"))]

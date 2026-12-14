@@ -1,10 +1,22 @@
 use std::rc::Rc;
 
-use num_bigint::BigInt;
-use num_traits::Num;
+use num_bigint::{BigInt, Sign};
+use num_traits::{Num, ToPrimitive};
 
 use crate::Error;
 use crate::yamrb::value::RObject;
+
+/// Converts a BigInt to f64, saturating at the signed infinity when the
+/// magnitude overflows (never NaN, never panic).
+pub(crate) fn to_f64(b: &BigInt) -> f64 {
+    b.to_f64().unwrap_or_else(|| {
+        if b.sign() == Sign::Minus {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        }
+    })
+}
 
 /// Builds an Integer-class object that carries a big integer.
 pub(crate) fn result(n: BigInt) -> Rc<RObject> {
