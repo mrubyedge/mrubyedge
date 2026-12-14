@@ -3,7 +3,7 @@ use std::rc::Rc;
 #[cfg(feature = "bigint")]
 use num_bigint::BigInt;
 #[cfg(feature = "bigint")]
-use num_traits::{Signed, Zero};
+use num_traits::{Signed, ToPrimitive, Zero};
 
 use crate::Error;
 use crate::yamrb::helpers::{mrb_define_cmethod, mrb_define_cmethod_fast};
@@ -109,7 +109,12 @@ fn mrb_integer_inspect(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>
 }
 
 fn mrb_integer_times(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let this: i64 = vm.getself()?.as_ref().try_into()?;
+    let this = vm.getself()?;
+    #[cfg(feature = "bigint")]
+    let this: i64 = i64::try_from(this.as_ref())
+        .map_err(|_| Error::RangeError("big integer too large".to_string()))?;
+    #[cfg(not(feature = "bigint"))]
+    let this: i64 = this.as_ref().try_into()?;
     for i in 0..this {
         let block = args[0].clone();
         let args = vec![RObject::integer_rc(i)];
@@ -298,6 +303,37 @@ fn mrb_integer_power(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
             }
         }
         #[cfg(feature = "bigint")]
+        (RValue::Integer(base), RValue::BigInt(exp)) => {
+            let exp = exp
+                .to_i64()
+                .ok_or_else(|| Error::RangeError("exponent too large".to_string()))?;
+            if exp >= 0 {
+                let exp = u32::try_from(exp)
+                    .map_err(|_| Error::RangeError("exponent too large".to_string()))?;
+                Ok(match base.checked_pow(exp) {
+                    Some(n) => RObject::integer_rc(n),
+                    None => crate::yamrb::bigint::result(BigInt::from(*base).pow(exp)),
+                })
+            } else {
+                Ok(Rc::new(RObject::float((*base as f64).powf(exp as f64))))
+            }
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::BigInt(base), RValue::BigInt(exp)) => {
+            let exp = exp
+                .to_i64()
+                .ok_or_else(|| Error::RangeError("exponent too large".to_string()))?;
+            if exp >= 0 {
+                let exp = u32::try_from(exp)
+                    .map_err(|_| Error::RangeError("exponent too large".to_string()))?;
+                Ok(crate::yamrb::bigint::result(base.as_ref().pow(exp)))
+            } else {
+                Ok(Rc::new(RObject::float(
+                    crate::yamrb::bigint::to_f64(base).powf(exp as f64),
+                )))
+            }
+        }
+        #[cfg(feature = "bigint")]
         (RValue::BigInt(base), RValue::Float(exp)) => Ok(Rc::new(RObject::float(
             crate::yamrb::bigint::to_f64(base).powf(*exp),
         ))),
@@ -353,7 +389,16 @@ fn mrb_integer_rshift(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
 fn mrb_integer_abs(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let this = vm.getself()?;
     match &this.value {
-        RValue::Integer(n) => Ok(RObject::integer_rc(n.abs())),
+        RValue::Integer(n) => {
+            #[cfg(feature = "bigint")]
+            {
+                Ok(crate::yamrb::bigint::abs_i64(*n))
+            }
+            #[cfg(not(feature = "bigint"))]
+            {
+                Ok(RObject::integer_rc(n.abs()))
+            }
+        }
         #[cfg(feature = "bigint")]
         RValue::BigInt(b) => Ok(crate::yamrb::bigint::result(b.as_ref().abs())),
         _ => Err(Error::TypeMismatch),
@@ -395,9 +440,39 @@ fn mrb_integer_clamp(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
         )));
     }
 
-    let this: i64 = vm.getself()?.as_ref().try_into()?;
-    let min: i64 = args[0].as_ref().try_into()?;
-    let max: i64 = args[1].as_ref().try_into()?;
+    let this = vm.getself()?;
+    let min_obj = args[0].clone();
+    let max_obj = args[1].clone();
+
+    #[cfg(feature = "bigint")]
+    if matches!(this.value, RValue::BigInt(_))
+        || matches!(min_obj.value, RValue::BigInt(_))
+        || matches!(max_obj.value, RValue::BigInt(_))
+    {
+        use std::cmp::Ordering;
+        if crate::yamrb::bigint::compare(&min_obj.value, &max_obj.value)
+            .is_some_and(|o| o == Ordering::Greater)
+        {
+            return Err(Error::ArgumentError(
+                "min argument must be smaller than max argument".to_string(),
+            ));
+        }
+        if crate::yamrb::bigint::compare(&this.value, &min_obj.value)
+            .is_some_and(|o| o == Ordering::Less)
+        {
+            return Ok(min_obj);
+        }
+        if crate::yamrb::bigint::compare(&this.value, &max_obj.value)
+            .is_some_and(|o| o == Ordering::Greater)
+        {
+            return Ok(max_obj);
+        }
+        return Ok(this);
+    }
+
+    let this: i64 = this.as_ref().try_into()?;
+    let min: i64 = min_obj.as_ref().try_into()?;
+    let max: i64 = max_obj.as_ref().try_into()?;
 
     if min > max {
         return Err(Error::ArgumentError(

@@ -97,10 +97,13 @@ fn succ_and_pred_work() {
     assert_eq!(as_i64(&v[0]), 6);
     assert_eq!(as_i64(&v[1]), 4);
     assert_eq!(as_i64(&v[2]), -1);
-    let msg = eval_err(&mut vm, "((2 ** 62 - 1) * 2 + 1).succ");
-    assert!(msg.contains("RangeError"), "{msg}");
-    let msg = eval_err(&mut vm, "((-2) * (2 ** 62)).pred");
-    assert!(msg.contains("RangeError"), "{msg}");
+    #[cfg(not(feature = "bigint"))]
+    {
+        let msg = eval_err(&mut vm, "((2 ** 62 - 1) * 2 + 1).succ");
+        assert!(msg.contains("RangeError"), "{msg}");
+        let msg = eval_err(&mut vm, "((-2) * (2 ** 62)).pred");
+        assert!(msg.contains("RangeError"), "{msg}");
+    }
 }
 
 #[test]

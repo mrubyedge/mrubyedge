@@ -143,7 +143,9 @@ Without the feature, loading bytecode that contains a big integer literal
 returns an error whose message names the missing `bigint` feature from
 `VM::try_open` (or `VM::run` when using `VM::open`); it never panics. Integer
 division and `%` keep their existing truncating semantics, and big integers
-follow the same rule.
+follow the same rule. BigInt division by zero raises `ZeroDivisionError`,
+whereas plain Integer division still panics. Bitwise operators, shifts, `chr`
+and `times` on large big integers remain unsupported.
 
 ## Use Cases
 

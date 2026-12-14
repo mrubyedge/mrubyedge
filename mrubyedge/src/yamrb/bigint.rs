@@ -2,6 +2,8 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use num_bigint::{BigInt, Sign};
+#[cfg(feature = "ruby-compat")]
+use num_traits::Zero;
 use num_traits::{Num, ToPrimitive};
 
 use crate::Error;
@@ -19,9 +21,35 @@ pub(crate) fn to_f64(b: &BigInt) -> f64 {
     })
 }
 
-/// Builds an Integer-class object that carries a big integer.
+/// Builds the Integer-class object for a big integer result, keeping values
+/// that fit `i64` in the plain Integer representation.
 pub(crate) fn result(n: BigInt) -> Rc<RObject> {
-    RObject::bigint(Rc::new(n)).to_refcount_assigned()
+    match n.to_i64() {
+        Some(i) => RObject::integer_rc(i),
+        None => RObject::bigint(Rc::new(n)).to_refcount_assigned(),
+    }
+}
+
+/// The operand as a BigInt when it is an Integer or BigInt.
+#[cfg(feature = "ruby-compat")]
+pub(crate) fn as_bigint(v: &RValue) -> Option<BigInt> {
+    match v {
+        RValue::Integer(n) => Some(BigInt::from(*n)),
+        RValue::BigInt(b) => Some(b.as_ref().clone()),
+        _ => None,
+    }
+}
+
+/// Floored division and modulo, matching Ruby's `divmod`/`modulo` semantics.
+#[cfg(feature = "ruby-compat")]
+pub(crate) fn floored_div_rem(a: &BigInt, b: &BigInt) -> (BigInt, BigInt) {
+    let q = a / b;
+    let r = a - &q * b;
+    if !r.is_zero() && (r.sign() == Sign::Minus) != (b.sign() == Sign::Minus) {
+        (q - BigInt::from(1), r + b)
+    } else {
+        (q, r)
+    }
 }
 
 pub(crate) fn add_i64(l: i64, r: i64) -> Rc<RObject> {
@@ -52,10 +80,20 @@ pub(crate) fn neg_i64(n: i64) -> Rc<RObject> {
     }
 }
 
-/// Ordering for numeric pairs that involve a big integer. `None` for
-/// non-numeric operands or NaN floats.
+pub(crate) fn abs_i64(n: i64) -> Rc<RObject> {
+    match n.checked_abs() {
+        Some(v) => RObject::integer_rc(v),
+        None => result(-BigInt::from(n)),
+    }
+}
+
+/// Ordering for numeric pairs. `None` for non-numeric operands or NaN floats.
 pub(crate) fn compare(l: &RValue, r: &RValue) -> Option<Ordering> {
     match (l, r) {
+        (RValue::Integer(a), RValue::Integer(b)) => Some(a.cmp(b)),
+        (RValue::Float(a), RValue::Float(b)) => a.partial_cmp(b),
+        (RValue::Integer(a), RValue::Float(b)) => (*a as f64).partial_cmp(b),
+        (RValue::Float(a), RValue::Integer(b)) => a.partial_cmp(&(*b as f64)),
         (RValue::BigInt(a), RValue::BigInt(b)) => Some(a.as_ref().cmp(b.as_ref())),
         (RValue::BigInt(a), RValue::Integer(b)) => Some(a.as_ref().cmp(&BigInt::from(*b))),
         (RValue::Integer(a), RValue::BigInt(b)) => Some(BigInt::from(*a).cmp(b.as_ref())),
