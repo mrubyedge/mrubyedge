@@ -121,6 +121,70 @@ fn test_rite_parse_bigint_pool_value() {
 }
 
 #[test]
+fn int64_pool_entries_use_wire_byte_order() {
+    use mrubyedge::rite::PoolValue;
+
+    for (code, expected) in [
+        ("x = 2147483648; x", 2_147_483_648_i64),
+        (
+            "x = -9223372036854775807; x",
+            -9_223_372_036_854_775_807_i64,
+        ),
+        ("x = 9223372036854775807; x", 9_223_372_036_854_775_807_i64),
+    ] {
+        let binary = mrbc_compile("int64", code);
+        let rite = mrubyedge::rite::load(&binary).unwrap();
+        let got = rite.irep[0]
+            .pool
+            .iter()
+            .find_map(|p| match p {
+                PoolValue::Int64(n) => Some(*n),
+                _ => None,
+            })
+            .expect("Should have an Int64 in pool");
+        assert_eq!(got, expected, "code: {code}");
+    }
+}
+
+#[test]
+fn float_pool_entries_use_wire_byte_order() {
+    use mrubyedge::rite::PoolValue;
+
+    for (code, expected) in [("x = 100.5; x", 100.5_f64), ("x = -12.25; x", -12.25_f64)] {
+        let binary = mrbc_compile("float", code);
+        let rite = mrubyedge::rite::load(&binary).unwrap();
+        let got = rite.irep[0]
+            .pool
+            .iter()
+            .find_map(|p| match p {
+                PoolValue::Float(f) => Some(*f),
+                _ => None,
+            })
+            .expect("Should have a Float in pool");
+        assert_eq!(got, expected, "code: {code}");
+    }
+}
+
+#[test]
+fn large_integer_literals_evaluate_correctly() {
+    for (code, expected) in [
+        ("x = 2147483648; x", 2_147_483_648_i64),
+        (
+            "x = -9223372036854775807; x",
+            -9_223_372_036_854_775_807_i64,
+        ),
+        ("x = 9223372036854775807; x", 9_223_372_036_854_775_807_i64),
+    ] {
+        let binary = mrbc_compile("large_int", code);
+        let mut rite = mrubyedge::rite::load(&binary).unwrap();
+        let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
+        let result = vm.run().unwrap();
+        let got: i64 = result.as_ref().try_into().unwrap();
+        assert_eq!(got, expected, "code: {code}");
+    }
+}
+
+#[test]
 fn test_rite_truncated_bigint_is_error_not_panic() {
     let code = r#"
     x = 99999999999999999999999
