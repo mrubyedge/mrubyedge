@@ -9,3 +9,6 @@ pub mod value;
 pub mod vm;
 
 pub mod prelude;
+
+#[cfg(feature = "bigint")]
+pub(crate) mod bigint;

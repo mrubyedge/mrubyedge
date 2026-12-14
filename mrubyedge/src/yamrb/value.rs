@@ -6,6 +6,9 @@ use std::{cell::RefCell, fmt::Debug, rc::Rc};
 use crate::Error;
 use crate::yamrb::helpers::mrb_call_inspect;
 
+#[cfg(feature = "bigint")]
+use num_bigint::BigInt;
+
 use super::shared_memory::SharedMemory;
 use super::vm::{ENV, IREP, VM};
 
@@ -15,6 +18,8 @@ pub enum RType {
     Bool,
     Symbol,
     Integer,
+    #[cfg(feature = "bigint")]
+    BigInt,
     Float,
     Class,
     Module,
@@ -40,6 +45,8 @@ pub enum RValue {
     Bool(bool),
     Symbol(RSym),
     Integer(i64),
+    #[cfg(feature = "bigint")]
+    BigInt(Rc<BigInt>),
     Float(f64),
     Class(Rc<RClass>),
     Module(Rc<RModule>),
@@ -305,6 +312,19 @@ impl RObject {
             tt: RType::Integer,
             value: RValue::Integer(n),
             object_id: object_id.into(),
+            singleton_class: RefCell::new(None),
+            ivar: RefCell::new(IvarMap::new()),
+        }
+    }
+
+    /// Big integers are heap values: unlike small immediates they get their
+    /// object id from their address.
+    #[cfg(feature = "bigint")]
+    pub fn bigint(b: Rc<BigInt>) -> Self {
+        RObject {
+            tt: RType::BigInt,
+            value: RValue::BigInt(b),
+            object_id: UNSET_OBJECT_ID.into(),
             singleton_class: RefCell::new(None),
             ivar: RefCell::new(IvarMap::new()),
         }
@@ -636,6 +656,8 @@ impl RObject {
             }
             RValue::Symbol(_) => vm.get_class_by_name("Symbol"),
             RValue::Integer(_) => vm.get_class_by_name("Integer"),
+            #[cfg(feature = "bigint")]
+            RValue::BigInt(_) => vm.get_class_by_name("Integer"),
             RValue::Float(_) => vm.get_class_by_name("Float"),
             RValue::Proc(_) => vm.get_class_by_name("Proc"),
             RValue::Array(_) => vm.get_class_by_name("Array"),
@@ -1573,6 +1595,8 @@ pub enum RPool {
     Str(String),
     Data(Vec<u8>),
     Int(i64),
+    #[cfg(feature = "bigint")]
+    BigInt(Rc<BigInt>),
     Float(f64),
 }
 

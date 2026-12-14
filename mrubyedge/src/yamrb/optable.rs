@@ -605,6 +605,8 @@ pub(crate) fn op_loadl(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let val = match pool_val {
         RPool::Str(s) => Rc::new(RObject::string(s)),
         RPool::Int(i) => RObject::integer_rc(i),
+        #[cfg(feature = "bigint")]
+        RPool::BigInt(b) => crate::yamrb::bigint::result(b.as_ref().clone()),
         RPool::Float(f) => Rc::new(RObject::float(f)),
         RPool::Data(_) => {
             return Err(Error::Internal(
