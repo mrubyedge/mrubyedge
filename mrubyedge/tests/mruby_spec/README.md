@@ -7,6 +7,12 @@ tests. The full source revision is `891d1d9dc90f1578eedd1003d645250d94eb07e9`.
 `upstream/LICENSE` is mruby's MIT license. `upstream/assert.rb` is retained as
 the reference assertion API; the runner uses `helpers.rb` instead.
 
+The first upstream run fetches mruby and its Prism submodule and builds
+`mrbc` at the suite revision. It requires Python 3, Git, Ruby, Rake, a C
+compiler and make. The binary is cached under `target/mruby-spec-compiler`.
+For offline runs set `MRUBYEDGE_SPEC_MRBC` to the absolute path of a matching
+compiler. Each test is compiled with its original filename and debug info.
+
 Run from the workspace root:
 
 ```sh
@@ -83,7 +89,7 @@ the vendored files are never rewritten.
 reporting, skip, and stress handling. Native test-only helpers supply printing
 and glob matching. Missing core APIs are not monkey-patched. Nested assertion failures
 propagate through a failure counter; reporting is intentionally simpler than
-mruby's numbered assertion tree. Stress cases remain disabled by default.
+mruby's numbered assertion tree. Stress cases run by default. Set `MRUBYEDGE_SPEC_STRESS=0` to disable them.
 
 This imports the Ruby core suite, not mruby's C tests, mrbgem tests, or binary
 tests. Tests requiring mruby C-internal fixtures (for example `__env_*`, GC

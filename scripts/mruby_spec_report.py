@@ -200,6 +200,10 @@ def build(args):
         command += ['--no-default-features']
     result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, text=True)
     if result.returncode:
+        for line in result.stdout.splitlines():
+            message = json.loads(line).get('message')
+            if message and message.get('rendered'):
+                print(message['rendered'], end='', file=sys.stderr)
         raise RuntimeError('cargo build failed; no compatibility report generated')
     for line in result.stdout.splitlines():
         item = json.loads(line)
@@ -232,14 +236,16 @@ def main():
     extension = {'markdown': 'md', 'json': 'json', 'html': 'html'}[args.format]
     output = (args.output or ROOT / f'target/mruby-spec-report.{extension}').resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
+    from mruby_spec_compiler import REVISION, compiler
+    mrbc = compiler()
     binary = build(args)
     logs = Path(tempfile.mkdtemp(prefix='mruby-spec-logs-', dir=output.parent))
     git = lambda *cmd: subprocess.check_output(['git', *cmd], cwd=ROOT, text=True).strip()
-    revision = re.search(r'full source revision is `([0-9a-f]+)`', (SUITE / 'README.md').read_text())[1]
     report = {'schema_version': 1, 'metadata': {
         'commit': git('rev-parse', 'HEAD'), 'dirty': bool(git('status', '--porcelain')),
         'generated_at': datetime.now(timezone.utc).isoformat(), 'features': args.features,
-        'default_features': not args.no_default_features, 'upstream_revision': revision,
+        'default_features': not args.no_default_features, 'upstream_revision': REVISION,
+        'stress_enabled': os.environ.get('MRUBYEDGE_SPEC_STRESS') != '0',
         'timeout_seconds': args.timeout, 'note': NOTE,
     }, 'files': []}
     for test, filename in files:
@@ -247,7 +253,7 @@ def main():
         log = logs / (filename + '.log')
         events.touch()
         env = os.environ.copy()
-        env.update(MRUBYEDGE_SPEC_CHILD=test, MRUBYEDGE_SPEC_EVENTS=str(events))
+        env.update(MRUBYEDGE_SPEC_CHILD=test, MRUBYEDGE_SPEC_EVENTS=str(events), MRUBYEDGE_SPEC_MRBC=str(mrbc))
         start = time.monotonic()
         timed_out = False
         with log.open('w') as stream:
