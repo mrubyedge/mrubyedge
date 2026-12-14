@@ -349,6 +349,55 @@ a == b
             parse(10, "99999999999999999999999")
         );
     }
+
+    #[cfg(feature = "ruby-compat")]
+    mod compat {
+        use super::*;
+        use mrubyedge::compat;
+
+        fn run_compat(code: &'static str) -> Rc<RObject> {
+            let binary = mrbc_compile("bigint_compat", code);
+            let mut rite = mrubyedge::rite::load(&binary).unwrap();
+            let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
+            compat::register(&mut vm).unwrap();
+            vm.run().unwrap()
+        }
+
+        #[test]
+        fn compat_layer_keeps_bigint_semantics() {
+            let result = run_compat(
+                r#"
+a = 99999999999999999999999
+b = a - 1
+[a % 10, a > b, b < a, a.eql?(a), a.eql?(b), a.between?(b, a), a ** 2 > a, (2 ** 100) % 1000]
+"#,
+            );
+            let arr = match &result.value {
+                RValue::Array(arr) => arr.borrow().clone(),
+                other => panic!("expected array, got {:?}", other),
+            };
+            let bools: Vec<bool> = arr[1..7]
+                .iter()
+                .map(|v| v.as_ref().try_into().unwrap())
+                .collect();
+            assert_eq!(bools, [true, true, true, false, true, true]);
+            assert_eq!(i64::try_from(arr[0].as_ref()).unwrap(), 9);
+            assert_eq!(i64::try_from(arr[7].as_ref()).unwrap(), 376);
+        }
+
+        #[test]
+        fn compat_layer_keeps_bigint_hash_lookups() {
+            let value = run_compat(
+                r#"
+a = 99999999999999999999999
+b = 99999999999999999999999
+h = { a => 5 }
+h[b]
+"#,
+            );
+            assert_eq!(i64::try_from(value.as_ref()).unwrap(), 5);
+        }
+    }
 }
 
 #[cfg(not(feature = "bigint"))]

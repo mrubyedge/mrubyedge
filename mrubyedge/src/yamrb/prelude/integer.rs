@@ -269,10 +269,10 @@ fn mrb_integer_power(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
                 {
                     let exp = u32::try_from(*exp)
                         .map_err(|_| Error::RangeError("exponent too large".to_string()))?;
-                    if let Some(n) = base.checked_pow(exp) {
-                        return Ok(RObject::integer_rc(n));
-                    }
-                    return Ok(crate::yamrb::bigint::result(BigInt::from(*base).pow(exp)));
+                    Ok(match base.checked_pow(exp) {
+                        Some(n) => RObject::integer_rc(n),
+                        None => crate::yamrb::bigint::result(BigInt::from(*base).pow(exp)),
+                    })
                 }
                 #[cfg(not(feature = "bigint"))]
                 {
