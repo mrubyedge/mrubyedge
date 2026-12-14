@@ -113,7 +113,7 @@ fn cm_class_new(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error>
 pub(crate) fn register(vm: &mut VM) -> Result<(), Error> {
     // Classes the prelude lacks; game code rescues them by name.
     let standard = class_rc(vm, "StandardError")?;
-    for name in ["KeyError", "IndexError", "StopIteration", "IOError"] {
+    for name in ["KeyError", "StopIteration", "IOError"] {
         subclass(vm, name, &standard);
     }
 

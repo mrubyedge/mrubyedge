@@ -250,3 +250,14 @@ fn raise_user_defined_class_test() {
         .unwrap();
     assert!(result.contains("custom boom"));
 }
+
+#[test]
+fn index_error_inherits_from_standard_error() {
+    let vm = mrubyedge::yamrb::vm::VM::empty();
+    let index_error = vm.get_class_by_name("IndexError");
+    let standard_error = vm.get_class_by_name("StandardError");
+    assert!(std::rc::Rc::ptr_eq(
+        index_error.super_class.as_ref().unwrap(),
+        &standard_error
+    ));
+}
