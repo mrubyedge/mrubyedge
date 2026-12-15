@@ -1,10 +1,8 @@
-# mruby-math
+# mrubyedge-math
 
 A Rust implementation of the Math module for mruby/edge.
 
 ## Features
-
-This crate provides mathematical functions and constants for mruby/edge:
 
 ### Constants
 
@@ -52,22 +50,19 @@ This crate provides mathematical functions and constants for mruby/edge:
 
 ## Usage
 
-Add this to your `Cargo.toml`:
+Add both dependencies to `Cargo.toml`.
 
 ```toml
 [dependencies]
-mruby-math = "0.2.0"
-mrubyedge = "2.0.0"
+mrubyedge-math = "0.3"
+mrubyedge = "2.2"
 ```
 
-Initialize the Math module in your VM:
+Register `Math` after creating your [VM](https://github.com/mrubyedge/mrubyedge/tree/master/mrubyedge)
+and before calling `vm.run()`.
 
 ```rust
-use mruby_math::init_math;
-use mrubyedge::yamrb::vm::VM;
-
-let mut vm = VM::open(&mut rite);
-init_math(&mut vm);
+mrubyedge_math::init_math(&mut vm);
 ```
 
 ## Example

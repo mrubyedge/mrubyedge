@@ -3,101 +3,87 @@
 [![crates.io](https://img.shields.io/crates/v/mrubyedge.svg)](https://crates.io/crates/mrubyedge)
 [![docs.rs](https://docs.rs/mrubyedge/badge.svg)](https://docs.rs/mrubyedge)
 
-A pure-Rust reimplementation of the mruby VM that keeps its core execution engine `no_std`-friendly while striving for behavioral compatibility with upstream mruby.
+The `mrubyedge` crate runs mruby bytecode in Rust applications and WebAssembly
+modules. The VM reads compiled `.mrb` files. Use
+[`mrbedge`](https://github.com/mrubyedge/mrubyedge/tree/master/mrubyedge-cli)
+or mruby 4.0's `mrbc` to compile Ruby source to the supported `RITE0400`
+format. Recompile any mruby 3.x bytecode from source before loading it.
 
-## Overview
+## Run bytecode in a Rust application
 
-mruby/edge is an mruby-compatible virtual machine implementation written in Rust, specifically designed for WebAssembly environments and embedded systems. It aims to provide:
+From a Rust binary project's root, add the VM and compile a Ruby expression.
+These commands assume you have installed `mrubyedge-cli`.
 
-- **WebAssembly-first design**: Optimized for running Ruby code in browsers and edge computing environments
-- **Lightweight runtime**: Minimal footprint and binary size suitable for constrained environments
-- **`no_std` core**: Can run in environments without standard library support
-- **mruby compatibility**: Executes mruby bytecode (`.mrb` files) and Ruby source code
-- **Rust safety**: Built with Rust for memory safety and reliability
+```sh
+cargo add mrubyedge@2.2
+echo '6 * 7' > answer.rb
+mrbedge compile-mrb answer.rb
+```
 
-## Installation
+Put the following in `src/main.rs` and run `cargo run`. The VM returns the
+value of the last Ruby expression as an `Rc<RObject>`.
 
-Add this to your `Cargo.toml`:
+```rust
+use mrubyedge::{VM, load};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read("answer.mrb")?;
+    let mut rite = load(&bytes)?;
+    let mut vm = VM::try_open(&mut rite)?;
+    let result = vm.run()?;
+    let answer: i64 = result.as_ref().try_into()?;
+    assert_eq!(answer, 42);
+    Ok(())
+}
+```
+
+Use `load(include_bytes!("../answer.mrb"))?` to bundle the bytecode at build time.
+The [repository example](https://github.com/mrubyedge/mrubyedge#call-the-same-ruby-method-from-rust)
+shows how to pass arguments to a Ruby method with `mrb_funcall`. For a VM
+constructed directly from instructions, see
+[`examples/newvm.rs`](https://github.com/mrubyedge/mrubyedge/blob/master/mrubyedge/examples/newvm.rs).
+
+## Cargo features
+
+| Feature | Effect |
+| --- | --- |
+| `wasi` (default) | Register `puts`, `p`, and `debug` on `Object`. |
+| `mrubyedge-debug` (default) | Enable VM debug checks. Also enables `wasi`. |
+| `mruby-random` | Add `Random`. |
+| `mruby-regexp` | Add `Regexp` and matching support. |
+| `ruby-compat` | Provide additional Ruby methods through explicit registration. |
+| `bigint` | Enable arbitrary-precision integers. |
+| `insn-limit` | Limit instruction execution. Set `MRUBYEDGE_INSN_LIMIT` at build time. |
+
+For a Wasm build without WASI, disable the default features as well as
+selecting `no-wasi`. Enabling `no-wasi` alone leaves `wasi` enabled.
 
 ```toml
 [dependencies]
-mrubyedge = "2.2.0"
-```
-
-## Usage
-
-### Running Precompiled Bytecode
-
-Load and execute a `*.mrb` file produced by mruby 4.0's `mrbc`. A chunk whose
-header does not say `RITE0400` is refused, so mruby 3.x bytecode has to be
-recompiled:
-
-```rust
-use mrubyedge::rite;
-use mrubyedge::yamrb::vm;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let script = std::fs::read("script.mrb")?;
-    let mut rite = rite::load(&script)?;
-    let mut vm = vm::VM::open(&mut rite);
-    let value = vm.run()?;
-    println!("{:?}", value);
-    Ok(())
-}
-```
-
-### Creating VMs Programmatically
-
-You can also construct IREP (internal representation) structures directly:
-
-```rust
-use mrubyedge::yamrb::{op, vm, value::RSym};
-use mrubyedge::rite::insn::{Fetched, OpCode};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let irep = vm::IREP {
-        __id: 0,
-        nlocals: 0,
-        nregs: 7,
-        rlen: 0,
-        code: vec![
-            op::Op { code: OpCode::LOADI_1, operand: Fetched::B(1), pos: 0, len: 2 },
-            op::Op { code: OpCode::LOADI_2, operand: Fetched::B(2), pos: 2, len: 2 },
-            op::Op { code: OpCode::ADD, operand: Fetched::B(1), pos: 4, len: 2 },
-            op::Op { code: OpCode::STOP, operand: Fetched::Z, pos: 6, len: 1 },
-        ],
-        syms: vec![],
-        pool: Vec::new(),
-        reps: Vec::new(),
-        catch_target_pos: Vec::new(),
-    };
-
-    let mut vm = vm::VM::new_by_raw_irep(irep);
-    let value = vm.run()?;
-    println!("{:?}", value);
-    Ok(())
-}
+mrubyedge = { version = "2.2", default-features = false, features = ["no-wasi"] }
 ```
 
 ## Debug locations and backtraces
 
+Compile with mruby 4.0's `mrbc -g -o answer.mrb answer.rb` to include debug information.
+
 RITE bytecode compiled with a `DBG` section retains source filenames and line
 numbers in each VM `IREP`, including nested methods and blocks. The
 `IREP::debug_line` and `IREP::debug_filename` methods take an original bytecode
-offset, not an index into `IREP::code`; use `Op::pos` when starting from a decoded
-instruction. Missing debug information and out-of-range offsets return `None`.
+offset. Use `Op::pos` when starting from a decoded instruction. Missing
+debug information and out-of-range offsets return `None`.
 
 Exceptions capture their source frames before unwinding. Ruby code can read
 `error.backtrace`, an array of strings such as `example.rb:12:in calculate`,
 ordered from the innermost frame to the caller. Blocks use the name `<block>`.
 `ensure` propagation and `raise error` preserve the original trace. Ruby frames
-without debug information are omitted; a failing native method without a known
+without debug information are omitted. A failing native method without a known
 source location uses `(unknown):0:in method_name`.
 
 Rust callers can inspect `vm.exception.as_ref().map(|error| &error.backtrace)`
 after `VM::run` or `VM::eval_rite` returns an error. `VM::backtrace()` captures the
-currently executing Ruby stack instead. Source locations require debug bytecode;
-the default `mruby-compiler2-sys` compilation API does not emit a `DBG` section.
+currently executing Ruby stack instead. The default `mruby-compiler2-sys`
+compilation API does not emit a `DBG` section.
 
 ## Opt-in Ruby standard-library compatibility
 
@@ -105,17 +91,15 @@ The `ruby-compat` Cargo feature adds an optional layer of Ruby
 standard-library methods that the core prelude does not implement, such as
 `String#gsub`, `Array#take`, `Enumerable#filter_map`, `Comparable`, `Math` and
 the standard exception subclasses. The feature is off by default and leaves the
-core VM unchanged. Register the layer after building a VM:
+core VM unchanged. Register the layer on each VM before running Ruby code.
 
 ```toml
 [dependencies]
-mrubyedge = { version = "2.2.0", features = ["ruby-compat"] }
+mrubyedge = { version = "2.2", features = ["ruby-compat"] }
 ```
 
 ```rust
-use mrubyedge::yamrb::vm;
-
-let mut vm = vm::VM::empty();
+// After VM::try_open and before vm.run()
 mrubyedge::compat::register(&mut vm)?;
 ```
 
@@ -125,11 +109,11 @@ The `bigint` Cargo feature enables arbitrary-precision integers backed by
 `num-bigint`. It is off by default and adds no dependencies to a default build.
 With the feature enabled, big integer literals are materialized as `Integer`
 values, arithmetic promotes on `i64` overflow, and `2 ** 100` produces an exact
-big integer:
+big integer.
 
 ```toml
 [dependencies]
-mrubyedge = { version = "2.2.0", features = ["bigint"] }
+mrubyedge = { version = "2.2", features = ["bigint"] }
 ```
 
 ```ruby
@@ -140,32 +124,20 @@ a.to_f         # saturates at Infinity for huge magnitudes
 ```
 
 Without the feature, loading bytecode that contains a big integer literal
-returns an error whose message names the missing `bigint` feature from
-`VM::try_open` (or `VM::run` when using `VM::open`); it never panics. Integer
-division and `%` keep their existing truncating semantics, and big integers
+returns an error from `VM::try_open` (or `VM::run` when using `VM::open`).
+Integer division and `%` keep their existing truncating semantics, and big integers
 follow the same rule. BigInt division by zero raises `ZeroDivisionError`,
 whereas plain Integer division still panics. Bitwise operators, shifts, `chr`
 and `times` on large big integers remain unsupported. Enabling `ruby-compat`
 without `bigint` keeps `succ`/`pred` raising `RangeError` on `i64` overflow.
 
-## Use Cases
-
-- **Embedded Systems**: Run Ruby in resource-constrained devices
-- **WebAssembly Applications**: Deploy Ruby code in browsers and serverless environments
-- **Edge Computing**: Lightweight Ruby runtime for edge nodes
-- **Rust Integration**: Embed Ruby scripting in Rust applications
-
-## CLI Tool
-
-For a command-line interface to compile and run Ruby scripts, see [mrubyedge-cli](../mrubyedge-cli).
-
 ## Documentation
 
 - [API Documentation](https://docs.rs/mrubyedge)
 - [GitHub Repository](https://github.com/mrubyedge/mrubyedge)
-- [Ruby Compatibility Coverage](./COVERAGE.md)
-- [Upstream mruby compatibility tests](./tests/mruby_spec/README.md)
+- [Ruby Compatibility Coverage](https://github.com/mrubyedge/mrubyedge/blob/master/mrubyedge/COVERAGE.md)
+- [Upstream mruby compatibility tests](https://github.com/mrubyedge/mrubyedge/tree/master/mrubyedge/tests/mruby_spec)
 
 ## License
 
-See the [LICENSE](../LICENSE) file in the repository root.
+See the [LICENSE](https://github.com/mrubyedge/mrubyedge/blob/master/LICENSE) file in the repository root.

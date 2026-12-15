@@ -1,167 +1,157 @@
-# mrubyedge-cli
+# mrbedge
 
-[![crates.io](https://img.shields.io/crates/v/mrubyedge-cli.svg)](https://crates.io/crates/mrubyedge-cli)
-[![docs.rs](https://docs.rs/mrubyedge-cli/badge.svg)](https://docs.rs/mrubyedge-cli)
+[![mrubyedge-cli on crates.io](https://img.shields.io/crates/v/mrubyedge-cli.svg)](https://crates.io/crates/mrubyedge-cli)
 
-Command-line interface for mruby/edge - a lightweight, WebAssembly-focused mruby VM implementation.
+`mrbedge` is the command-line tool for [mruby/edge](https://github.com/mrubyedge/mrubyedge).
+It runs Ruby locally, compiles Ruby to mruby bytecode, and builds WebAssembly
+modules that expose Ruby methods to a host.
 
-## About mruby/edge
+## Install
 
-mruby/edge is an mruby-compatible virtual machine implementation written in Rust, specifically designed for WebAssembly environments. It aims to provide:
-
-- **WebAssembly-first design**: Optimized for running Ruby code in browsers and edge computing environments
-- **Lightweight runtime**: Minimal footprint and binary size suitable for constrained environments
-- **mruby compatibility**: Executes mruby bytecode (`.mrb` files) and Ruby source code
-- **Rust safety**: Built with Rust for memory safety and reliability
-
-## Installation
-
-Install mrubyedge-cli using cargo:
+You need Rust and Cargo with edition 2024 support, a C compiler, and libclang.
+The CLI uses `mruby-compiler2-sys` to build the bundled Ruby compiler.
 
 ```sh
-cargo install mrubyedge-cli
+cargo install mrubyedge-cli --locked
+mrbedge --version
+mrbedge -e 'puts 6 * 7'  # 42
 ```
 
-Or build from source:
+To run from a checkout, use `cargo run -p mrubyedge-cli -- --help` from the
+workspace root. To build the executable, run `cargo build --release -p mrubyedge-cli`
+and use `target/release/mrbedge`.
+
+## Run Ruby and inspect bytecode
 
 ```sh
-git clone https://github.com/mrubyedge/mrubyedge.git
-cd mrubyedge
-cargo build --release -p mrubyedge-cli
+echo 'puts "Hello from mruby/edge!"' > greeting.rb
+mrbedge greeting.rb
+mrbedge run greeting.rb
+mrbedge compile-mrb greeting.rb -o greeting.mrb
+mrbedge greeting.mrb
 ```
 
-The binary will be available as `mrbedge`.
+The `run` subcommand is optional. The CLI detects bytecode by its `RITE`
+header. It targets mruby 4.0 (`RITE0400`). Recompile older bytecode from
+Ruby source. Without `-o`, `compile-mrb` replaces the input extension with
+`.mrb`.
 
-## Getting Started
+To see the compiler's instructions, pass Ruby source to either command.
 
-Create a simple Ruby script `hello.rb`:
+```sh
+# Dump instructions, then run the program.
+mrbedge run --dump-insns greeting.rb
+
+# Dump instructions without running the program or writing a .mrb file.
+mrbedge compile-mrb --dump-insns --skip-generate-mrb greeting.rb
+```
+
+Use `mrbedge repl` for an interactive session. Press Enter to evaluate,
+Alt+Enter (Option+Enter on macOS) to continue on another line, or Ctrl+D
+to quit. The REPL registers `Math` and `Time` in addition to the classes
+available in `mrbedge run`.
+
+## Build a WebAssembly module
+
+`mrbedge wasm` compiles the Ruby source, generates Rust bindings, and runs
+Cargo in a temporary directory. It needs a POSIX shell (`/bin/sh`), Cargo,
+and the Rust target for your host. Cargo may fetch dependencies on the
+first build.
+
+| Host | Rust target | CLI option |
+| --- | --- | --- |
+| WASI Preview 1 runtime such as Wasmtime | `wasm32-wasip1` | Default |
+| JavaScript with the WebAssembly API | `wasm32-unknown-unknown` | `--no-wasi` |
+
+Choose an export for every build. Use `--fnname` for a single method with
+no arguments and no return value exposed to the host. Use an `.export.rbs`
+file for typed arguments, return values, or multiple methods. If the file
+exists, it takes precedence over `--fnname`.
+
+### Invoke a Ruby method with Wasmtime
+
+Save this as `hello.rb`.
 
 ```ruby
-puts "Hello from mruby/edge!"
-puts RUBY_ENGINE
-```
-
-Run it with mrbedge:
-
-```sh
-mrbedge hello.rb
-# or explicitly
-mrbedge run hello.rb
-```
-
-## Main Features
-
-### `run` - Execute Ruby Scripts
-
-The `run` subcommand executes Ruby source files (`.rb`) or compiled mruby bytecode (`.mrb`).
-
-**Usage:**
-```sh
-mrbedge run <file>
-# or simply
-mrbedge <file>
-```
-
-**Examples:**
-```sh
-# Run Ruby source
-mrbedge run script.rb
-
-# Run compiled bytecode
-mrbedge run script.mrb
-```
-
-### `compile-mrb` - Compile Ruby to Bytecode
-
-Compiles Ruby source code into mruby bytecode format for faster loading and distribution.
-
-**Usage:**
-```sh
-mrbedge compile-mrb <input.rb> -o <output.mrb>
-```
-
-**Examples:**
-```sh
-# Compile a single file
-mrbedge compile-mrb app.rb -o app.mrb
-
-# Run the compiled bytecode
-mrbedge run app.mrb
-```
-
-**Benefits:**
-- Faster startup time (no parsing overhead)
-- Smaller distribution size
-- Protection of source code
-
-### `wasm` - Generate WebAssembly Modules
-
-Compiles Ruby code directly into a standalone WebAssembly module that can run in browsers or any WebAssembly runtime.
-
-**Usage:**
-```sh
-mrbedge wasm <input.rb> -o <output.wasm>
-```
-
-**Examples:**
-```sh
-# Generate WebAssembly module
-mrbedge wasm app.rb -o app.wasm
-
-# Use in browser or Node.js
-# The generated WASM can be loaded and executed in any WASM runtime
-```
-
-**Use Cases:**
-- Serverless edge computing
-- Browser-based applications
-- Microservices with minimal overhead
-- Cross-platform portable executables
-
-#### WASI Support
-
-The `wasm` command can generate both WASI-enabled and non-WASI WebAssembly binaries. By default, it produces WASI-enabled modules. To disable WASI support, use the `--no-wasi` flag.
-
-- **WASI-enabled**: Supports file system access, environment variables, and standard I/O
-- **Non-WASI**: Minimal pure WebAssembly suitable for browser environments with custom imports
-
-#### Import/Export Functions
-
-You can specify WebAssembly function imports and exports using RBS (Ruby Signature) files. Place RBS files with specific naming conventions alongside your Ruby script:
-
-For a Ruby script named `foo.rb`:
-- **`foo.import.rbs`**: Defines external functions to import from the WebAssembly host
-- **`foo.export.rbs`**: Defines Ruby functions to export as WebAssembly functions
-
-**Example:**
-
-```ruby
-# app.rb
-def calculate(x, y)
-  x + y
+def hello
+  puts "Hello from mruby/edge!"
 end
 ```
 
-```rbs
-# app.export.rbs
-def calculate: (Integer, Integer) -> Integer
+With Wasmtime installed, build and invoke the exported function.
+
+```sh
+rustup target add wasm32-wasip1
+mrbedge wasm --fnname hello hello.rb -o hello.wasm
+wasmtime run --invoke hello hello.wasm
+# Hello from mruby/edge!
 ```
 
-```rbs
-# app.import.rbs
-def external_log: (String) -> void
+### Pass values between Ruby and JavaScript
+
+See the [addition example](https://github.com/mrubyedge/mrubyedge#call-ruby-from-javascript-via-webassembly)
+for an export with no host dependencies. To also call JavaScript from Ruby,
+place the following three files in a directory whose path has no spaces.
+The CLI reads a subset of RBS method signatures. Here, all arguments and
+results cross the boundary as signed 32-bit integers.
+
+**`score.rb`**
+
+```ruby
+def total(n)
+  n + bonus(n)
+end
 ```
 
-The generated WebAssembly module will expose `calculate` and can call `external_log` from the host environment.
+**`score.export.rbs`** declares the function JavaScript can call.
 
-> **Note**: Inline RBS annotations for imports and exports will be supported in future releases.
+```rbs
+def total: (Integer) -> Integer
+```
 
-## Additional Resources
+**`score.import.rbs`** declares the function JavaScript must provide.
 
-- [GitHub Repository](https://github.com/mrubyedge/mrubyedge)
-- [API Documentation](https://docs.rs/mrubyedge-cli)
-- [Core VM Documentation](https://docs.rs/mrubyedge)
+```rbs
+def bonus: (Integer) -> Integer
+```
+
+Build with Rust's Wasm linker. The list of imported symbols lets `rust-lld`
+leave `bonus` for the host to resolve at instantiation.
+
+```sh
+rustup target add wasm32-unknown-unknown
+echo bonus > imports.txt
+RUSTFLAGS="-C link-arg=--allow-undefined-file=$PWD/imports.txt" \
+  mrbedge wasm --no-wasi score.rb -o score.wasm
+```
+
+Save the following as `score.mjs` and run `node score.mjs` in that directory.
+
+```js
+import { readFileSync } from "node:fs";
+
+const imports = { env: { bonus: n => n / 2 } };
+const { instance } = await WebAssembly.instantiate(
+  readFileSync("score.wasm"),
+  imports
+);
+console.log(instance.exports.total(28)); // 42
+```
+
+### Build options
+
+- `--no-wasi` omits the VM's `puts`, `p`, and `debug` methods. Return values
+  or call an imported function to communicate with the host.
+- `-F mruby-regexp` enables regular expressions in the generated module.
+  Repeat `-F` for each additional [VM feature](https://github.com/mrubyedge/mrubyedge/tree/master/mrubyedge#cargo-features).
+  The CLI's local `run` and `repl` commands already enable `mruby-regexp` and
+  `mruby-random`.
+- `--mruby-edge-version '=2.2.0'` pins the VM in the generated Cargo project.
+  By default Cargo resolves the version requirement `>= 1` independently of
+  the installed CLI.
+- `--verbose` prints the bytecode, generated Rust, and Cargo output.
+  `--skip-cleanup` keeps the temporary project after a successful build.
 
 ## License
 
-See the [LICENSE](../LICENSE) file in the repository root.
+[BSD 3-Clause](https://github.com/mrubyedge/mrubyedge/blob/master/LICENSE)
