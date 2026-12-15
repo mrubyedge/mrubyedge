@@ -105,3 +105,12 @@ b = Level.new(2)
     assert!(as_bool(&check("a == Level.new(1)")));
     assert!(!as_bool(&check("a.between?(b, Level.new(3))")));
 }
+
+#[test]
+fn equal_with_incompatible_type_returns_false() {
+    let mut vm = vm();
+    let r = eval_ok(&mut vm, "[1, nil, 'a'].index(nil)");
+    assert_eq!(as_i64(&r), 1);
+    assert!(!as_bool(&eval_ok(&mut vm, "1.send(:==, nil)")));
+    assert!(!as_bool(&eval_ok(&mut vm, "1.send(:==, '1')")));
+}
