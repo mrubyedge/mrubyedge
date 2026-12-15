@@ -98,11 +98,9 @@ to Ruby language compatibility failures and are not replaced with success stubs.
 An abort or top-level error prevents the remainder of that file from running,
 but does not prevent the other files from running.
 
-After the block argument and return-unwinding fixes, the default-feature run
-has 9 files passing and 39 failing. Passing files:
-`bs_literal`, `iterations`, `lang`, `localjumperror`, `rangeerror`, `regexperror`, `runtimeerror`,
-`standarderror`, and `typeerror`. This is a file-level snapshot, not a count of
-individual assertions or a guarantee for other feature configurations.
+See the [published compatibility report](https://mrubyedge.github.io/mruby-spec/)
+for the tested commit, file results, and assertion details. It covers the native
+VM with default features. Results can differ with other features or on Wasm.
 
 To verify the imported test contents:
 
