@@ -391,10 +391,6 @@ fn cm_integer_pow(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Erro
     if exp < BigInt::from(0) {
         return Err(Error::ArgumentError("negative exponent".into()));
     }
-    let exp = exp
-        .to_u32()
-        .ok_or_else(|| Error::RangeError("exponent too large".into()))?;
-
     if positional.len() > 1 {
         let modulus = int_big_of(&positional[1]).ok_or(Error::TypeMismatch)?;
         if modulus.is_zero() {
@@ -402,17 +398,19 @@ fn cm_integer_pow(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Erro
         }
         let mut result = BigInt::from(1);
         let mut b = base % &modulus;
-        let mut e = exp;
-        while e > 0 {
-            if e % 2 == 1 {
+        // Modular exponentiation only needs the exponent's bits, not a u32.
+        for bit in 0..exp.bits() {
+            if exp.bit(bit) {
                 result = result * &b % &modulus;
             }
             b = &b * &b % &modulus;
-            e /= 2;
         }
         return Ok(crate::yamrb::bigint::result(result));
     }
 
+    let exp = exp
+        .to_u32()
+        .ok_or_else(|| Error::RangeError("exponent too large".into()))?;
     Ok(crate::yamrb::bigint::result(base.pow(exp)))
 }
 

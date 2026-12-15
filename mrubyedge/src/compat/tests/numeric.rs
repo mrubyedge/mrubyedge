@@ -175,6 +175,14 @@ fn pow_works() {
 }
 
 #[test]
+fn modular_pow_keeps_exponent_bits_above_u32() {
+    let r = eval_ok(&mut vm(), "[2.pow(2 ** 33, 5), 2.pow(2 ** 33, 7)]");
+    let v = as_vec(&r);
+    assert_eq!(as_i64(&v[0]), 1);
+    assert_eq!(as_i64(&v[1]), 4);
+}
+
+#[test]
 fn digits_works() {
     let mut vm = vm();
     let r = eval_ok(
