@@ -237,16 +237,16 @@ pub fn section_irep_1(head: &[u8]) -> Result<(usize, SectionIrepHeader, Vec<Irep
                     cur += strlen;
                 }
                 3 => {
-                    // IREP_TT_INT64: 64-bit integer
+                    // IREP_TT_INT64: 64-bit integer, big-endian like INT32
                     let data = &head[cur..cur + 8];
                     let mut bytes = [0u8; 8];
                     bytes.copy_from_slice(data);
-                    let intval = i64::from_le_bytes(bytes);
+                    let intval = i64::from_be_bytes(bytes);
                     pool.push(PoolValue::Int64(intval));
                     cur += 8;
                 }
                 5 => {
-                    // IREP_TT_FLOAT: Float (double/float)
+                    // IREP_TT_FLOAT: Float (double), little-endian on the wire
                     let data = &head[cur..cur + 8];
                     let mut bytes = [0u8; 8];
                     bytes.copy_from_slice(data);
