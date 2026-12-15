@@ -6,6 +6,11 @@ use std::{cell::RefCell, fmt::Debug, rc::Rc};
 use crate::Error;
 use crate::yamrb::helpers::mrb_call_inspect;
 
+#[cfg(feature = "bigint")]
+use num_bigint::BigInt;
+#[cfg(feature = "bigint")]
+use num_traits::ToPrimitive;
+
 use super::shared_memory::SharedMemory;
 use super::vm::{ENV, IREP, VM};
 
@@ -15,6 +20,8 @@ pub enum RType {
     Bool,
     Symbol,
     Integer,
+    #[cfg(feature = "bigint")]
+    BigInt,
     Float,
     Class,
     Module,
@@ -40,6 +47,8 @@ pub enum RValue {
     Bool(bool),
     Symbol(RSym),
     Integer(i64),
+    #[cfg(feature = "bigint")]
+    BigInt(Rc<BigInt>),
     Float(f64),
     Class(Rc<RClass>),
     Module(Rc<RModule>),
@@ -63,6 +72,8 @@ pub enum RValue {
 pub enum ValueHasher {
     Bool(bool),
     Integer(i64),
+    #[cfg(feature = "bigint")]
+    BigInt(Vec<u8>),
     Float(Vec<u8>),
     Symbol(u32),
     String(Vec<u8>),
@@ -70,10 +81,12 @@ pub enum ValueHasher {
 }
 
 /// Normalized form used to compare Ruby values for equality in tests and Hashes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum ValueEquality {
     Bool(bool),
     Integer(i64),
+    #[cfg(feature = "bigint")]
+    BigInt(Rc<BigInt>),
     Float(f64),
     Symbol(u32),
     String(Vec<u8>),
@@ -83,6 +96,30 @@ pub enum ValueEquality {
     KeyValue(ValueEqualityForKeyValue),
     ObjectID(u64),
     Nil,
+}
+
+impl PartialEq for ValueEquality {
+    fn eq(&self, other: &Self) -> bool {
+        use ValueEquality::*;
+        match (self, other) {
+            (Bool(a), Bool(b)) => a == b,
+            (Integer(a), Integer(b)) => a == b,
+            #[cfg(feature = "bigint")]
+            (Integer(i), BigInt(b)) | (BigInt(b), Integer(i)) => b.to_i64() == Some(*i),
+            #[cfg(feature = "bigint")]
+            (BigInt(a), BigInt(b)) => a == b,
+            (Float(a), Float(b)) => a == b,
+            (Symbol(a), Symbol(b)) => a == b,
+            (String(a), String(b)) => a == b,
+            (Class(a), Class(b)) => a == b,
+            (Range(a1, b1, x1), Range(a2, b2, x2)) => a1 == a2 && b1 == b2 && x1 == x2,
+            (Array(a), Array(b)) => a == b,
+            (KeyValue(a), KeyValue(b)) => a == b,
+            (ObjectID(a), ObjectID(b)) => a == b,
+            (Nil, Nil) => true,
+            _ => false,
+        }
+    }
 }
 
 /// Key-value specific equality helper storing both keys and resolved values.
@@ -305,6 +342,19 @@ impl RObject {
             tt: RType::Integer,
             value: RValue::Integer(n),
             object_id: object_id.into(),
+            singleton_class: RefCell::new(None),
+            ivar: RefCell::new(IvarMap::new()),
+        }
+    }
+
+    /// Big integers are heap values: unlike small immediates they get their
+    /// object id from their address.
+    #[cfg(feature = "bigint")]
+    pub fn bigint(b: Rc<BigInt>) -> Self {
+        RObject {
+            tt: RType::BigInt,
+            value: RValue::BigInt(b),
+            object_id: UNSET_OBJECT_ID.into(),
             singleton_class: RefCell::new(None),
             ivar: RefCell::new(IvarMap::new()),
         }
@@ -584,6 +634,13 @@ impl RObject {
         match &self.value {
             RValue::Bool(b) => Ok(ValueHasher::Bool(*b)),
             RValue::Integer(i) => Ok(ValueHasher::Integer(*i)),
+            #[cfg(feature = "bigint")]
+            RValue::BigInt(b) => Ok(match b.to_i64() {
+                // Small bigints hash like the equivalent Integer so lookup
+                // and `==` agree across the two representations.
+                Some(i) => ValueHasher::Integer(i),
+                None => ValueHasher::BigInt(b.to_string().into_bytes()),
+            }),
             RValue::Float(f) => Ok(ValueHasher::Float(f.to_be_bytes().to_vec())),
             RValue::Symbol(s) => Ok(ValueHasher::Symbol(s.id)),
             RValue::String(s, _) => Ok(ValueHasher::String(s.borrow().clone())),
@@ -596,6 +653,8 @@ impl RObject {
         match &self.value {
             RValue::Bool(b) => ValueEquality::Bool(*b),
             RValue::Integer(i) => ValueEquality::Integer(*i),
+            #[cfg(feature = "bigint")]
+            RValue::BigInt(b) => ValueEquality::BigInt(b.clone()),
             RValue::Float(f) => ValueEquality::Float(*f),
             RValue::Symbol(s) => ValueEquality::Symbol(s.id),
             RValue::String(s, _) => ValueEquality::String(s.borrow().clone()),
@@ -636,6 +695,8 @@ impl RObject {
             }
             RValue::Symbol(_) => vm.get_class_by_name("Symbol"),
             RValue::Integer(_) => vm.get_class_by_name("Integer"),
+            #[cfg(feature = "bigint")]
+            RValue::BigInt(_) => vm.get_class_by_name("Integer"),
             RValue::Float(_) => vm.get_class_by_name("Float"),
             RValue::Proc(_) => vm.get_class_by_name("Proc"),
             RValue::Array(_) => vm.get_class_by_name("Array"),
@@ -964,16 +1025,18 @@ impl TryFrom<&RObject> for i64 {
     type Error = Error;
 
     fn try_from(value: &RObject) -> Result<Self, Self::Error> {
-        match value.value {
-            RValue::Integer(i) => Ok(i),
+        match &value.value {
+            RValue::Integer(i) => Ok(*i),
+            #[cfg(feature = "bigint")]
+            RValue::BigInt(b) => b.to_i64().ok_or(Error::TypeMismatch),
             RValue::Bool(b) => {
-                if b {
+                if *b {
                     Ok(1)
                 } else {
                     Ok(0)
                 }
             }
-            RValue::Float(f) => Ok(f as i64),
+            RValue::Float(f) => Ok(*f as i64),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -1040,16 +1103,18 @@ impl TryFrom<&RObject> for f64 {
     type Error = Error;
 
     fn try_from(value: &RObject) -> Result<Self, Self::Error> {
-        match value.value {
-            RValue::Integer(i) => Ok(i as f64),
+        match &value.value {
+            RValue::Integer(i) => Ok(*i as f64),
+            #[cfg(feature = "bigint")]
+            RValue::BigInt(b) => Ok(crate::yamrb::bigint::to_f64(b)),
             RValue::Bool(b) => {
-                if b {
+                if *b {
                     Ok(1.0)
                 } else {
                     Ok(0.0)
                 }
             }
-            RValue::Float(f) => Ok(f),
+            RValue::Float(f) => Ok(*f),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -1075,6 +1140,8 @@ impl TryFrom<&RObject> for String {
         match &value.value {
             RValue::String(s, _) => Ok(String::from_utf8_lossy(&s.borrow()).to_string()),
             RValue::Symbol(sym) => Ok(sym.name.to_string()),
+            #[cfg(feature = "bigint")]
+            RValue::BigInt(b) => Ok(b.to_string()),
             v => Ok(format!("{:?}", v)),
         }
     }
@@ -1573,6 +1640,8 @@ pub enum RPool {
     Str(String),
     Data(Vec<u8>),
     Int(i64),
+    #[cfg(feature = "bigint")]
+    BigInt(Rc<BigInt>),
     Float(f64),
 }
 

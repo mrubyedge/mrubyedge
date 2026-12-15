@@ -1,5 +1,8 @@
 use std::rc::Rc;
 
+#[cfg(feature = "bigint")]
+use num_traits::ToPrimitive;
+
 use crate::Error;
 use crate::yamrb::helpers::{mrb_define_cmethod, mrb_define_cmethod_fast};
 
@@ -197,6 +200,8 @@ pub fn mrb_float_add(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
     let other = match &args[0].value {
         crate::yamrb::value::RValue::Float(f) => *f,
         crate::yamrb::value::RValue::Integer(i) => *i as f64,
+        #[cfg(feature = "bigint")]
+        crate::yamrb::value::RValue::BigInt(b) => crate::yamrb::bigint::to_f64(b),
         _ => return Err(Error::TypeMismatch),
     };
 
@@ -223,6 +228,8 @@ pub fn mrb_float_sub(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
     let other = match &args[0].value {
         crate::yamrb::value::RValue::Float(f) => *f,
         crate::yamrb::value::RValue::Integer(i) => *i as f64,
+        #[cfg(feature = "bigint")]
+        crate::yamrb::value::RValue::BigInt(b) => crate::yamrb::bigint::to_f64(b),
         _ => return Err(Error::TypeMismatch),
     };
 
@@ -249,6 +256,8 @@ pub fn mrb_float_mul(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
     let other = match &args[0].value {
         crate::yamrb::value::RValue::Float(f) => *f,
         crate::yamrb::value::RValue::Integer(i) => *i as f64,
+        #[cfg(feature = "bigint")]
+        crate::yamrb::value::RValue::BigInt(b) => crate::yamrb::bigint::to_f64(b),
         _ => return Err(Error::TypeMismatch),
     };
 
@@ -275,6 +284,8 @@ pub fn mrb_float_div(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
     let other = match &args[0].value {
         crate::yamrb::value::RValue::Float(f) => *f,
         crate::yamrb::value::RValue::Integer(i) => *i as f64,
+        #[cfg(feature = "bigint")]
+        crate::yamrb::value::RValue::BigInt(b) => crate::yamrb::bigint::to_f64(b),
         _ => return Err(Error::TypeMismatch),
     };
 
@@ -325,6 +336,11 @@ pub fn mrb_float_power(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>,
     let other = match &args[0].value {
         crate::yamrb::value::RValue::Float(f) => *f,
         crate::yamrb::value::RValue::Integer(i) => *i as f64,
+        #[cfg(feature = "bigint")]
+        crate::yamrb::value::RValue::BigInt(b) => b
+            .to_i64()
+            .map(|e| e as f64)
+            .ok_or_else(|| Error::RangeError("exponent too large".to_string()))?,
         _ => return Err(Error::TypeMismatch),
     };
 

@@ -10,6 +10,8 @@ license = "BSD-3-Clause"
 
 [dependencies]
 fnv = "1.0.7"
+num-bigint = { version = "0.4", optional = true }
+num-traits = { version = "0.2", optional = true }
 plain = "0.2.3"
 rand_core = { version = "0.10.0", optional = true }
 rand_xorshift = { version = "0.5.0", optional = true }
@@ -36,6 +38,7 @@ harness = false
 
 [features]
 default = ["wasi", "mrubyedge-debug"]
+bigint = ["dep:num-bigint", "dep:num-traits"]
 wasi = []
 mruby-hash-fnv = []
 mruby-regexp = ["dep:regex"]

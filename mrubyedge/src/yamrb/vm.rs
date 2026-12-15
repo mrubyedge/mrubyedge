@@ -127,6 +127,8 @@ pub struct VM {
     // boundary. Keep them visible to debug stack traversal.
     pub(crate) suspended_callinfos: Vec<Rc<CALLINFO>>,
     pub(crate) pending_exception: Option<Rc<RException>>,
+    /// Error raised while decoding the bytecode, surfaced by `run`.
+    pub(crate) load_error: Option<Error>,
 
     pub flag_preemption: Cell<bool>,
 
@@ -275,10 +277,24 @@ impl RFnStack {
 impl VM {
     /// Builds a VM from a parsed Rite chunk, consuming the bytecode and
     /// preparing the VM so it can be executed via [`VM::run`].
+    /// If decoding fails, every call to [`VM::run`] returns the load error.
+    /// Use [`VM::try_open`] to handle the error at construction time.
     pub fn open(rite: &mut Rite) -> VM {
-        let irep = rite_to_irep(rite);
+        match Self::try_open(rite) {
+            Ok(vm) => vm,
+            Err(err) => {
+                let mut vm = Self::empty();
+                vm.load_error = Some(err);
+                vm
+            }
+        }
+    }
 
-        VM::new_by_raw_irep(irep)
+    /// Fallible variant of [`VM::open`], reporting bytecode decoding errors
+    /// (for example a big integer literal without the `bigint` feature).
+    pub fn try_open(rite: &mut Rite) -> Result<VM, Error> {
+        let irep = rite_to_irep(rite)?;
+        Ok(VM::new_by_raw_irep(irep))
     }
 
     /// Returns a VM backed by an empty IREP that immediately executes a
@@ -384,6 +400,7 @@ impl VM {
             const_version,
             suspended_callinfos: Vec::new(),
             pending_exception: None,
+            load_error: None,
             flag_preemption,
             #[cfg(feature = "insn-limit")]
             insn_count,
@@ -597,6 +614,9 @@ impl VM {
     /// register 0 or propagating any raised exception as an error. The
     /// top-level `self` is initialized automatically before evaluation.
     pub fn run(&mut self) -> Result<Rc<RObject>, Box<dyn std::error::Error>> {
+        if let Some(err) = &self.load_error {
+            return Err(err.clone().into());
+        }
         let depth = self.frames.len();
         self.enter_frame();
         self.current_irep = self.irep.clone();
@@ -634,9 +654,9 @@ impl VM {
         &mut self,
         rite: &mut Rite,
     ) -> Result<Rc<RObject>, Box<dyn std::error::Error>> {
+        let irep = rite_to_irep(rite)?;
         let depth = self.frames.len();
         self.enter_frame();
-        let irep = rite_to_irep(rite);
         self.pc.set(0);
         self.current_irep = Rc::new(irep);
 
@@ -1105,7 +1125,7 @@ fn interpret_insn(mut insns: &[u8]) -> Vec<Op> {
     ops
 }
 
-fn load_irep_1(reps: &mut [Irep], pos: usize) -> (IREP, usize) {
+fn load_irep_1(reps: &mut [Irep], pos: usize) -> Result<(IREP, usize), Error> {
     let irep = &mut reps[pos];
     let mut irep1 = IREP {
         __id: NEXT_IREP_ID.fetch_add(1, Ordering::SeqCst),
@@ -1141,9 +1161,20 @@ fn load_irep_1(reps: &mut [Irep], pos: usize) -> (IREP, usize) {
             crate::rite::PoolValue::Float(f) => {
                 irep1.pool.push(RPool::Float(*f));
             }
-            crate::rite::PoolValue::BigInt(_) => {
-                // BigInt not yet supported, store as 0 for now
-                irep1.pool.push(RPool::Int(0));
+            crate::rite::PoolValue::BigInt(bytes) => {
+                #[cfg(feature = "bigint")]
+                irep1
+                    .pool
+                    .push(RPool::BigInt(Rc::new(crate::yamrb::bigint::parse_pool(
+                        bytes,
+                    )?)));
+                #[cfg(not(feature = "bigint"))]
+                {
+                    let _ = bytes;
+                    return Err(Error::Internal(
+                        "big integer literals require the `bigint` feature".to_string(),
+                    ));
+                }
             }
         }
     }
@@ -1180,24 +1211,24 @@ fn load_irep_1(reps: &mut [Irep], pos: usize) -> (IREP, usize) {
     }
     irep1.code = code;
     irep1.send_cache = RefCell::new(vec![None; irep1.code.len()]);
-    (irep1, pos + 1)
+    Ok((irep1, pos + 1))
 }
 
-fn load_irep_0(reps: &mut [Irep], pos: usize) -> (IREP, usize) {
-    let (mut irep0, newpos) = load_irep_1(reps, pos);
+fn load_irep_0(reps: &mut [Irep], pos: usize) -> Result<(IREP, usize), Error> {
+    let (mut irep0, newpos) = load_irep_1(reps, pos)?;
     let mut pos = newpos;
     for _ in 0..irep0.rlen {
-        let (rep, newpos) = load_irep_0(reps, pos);
+        let (rep, newpos) = load_irep_0(reps, pos)?;
         pos = newpos;
         irep0.reps.push(Rc::new(rep));
     }
-    (irep0, pos)
+    Ok((irep0, pos))
 }
 
 // This will consume the Rite object and return the IREP
-fn rite_to_irep(rite: &mut Rite) -> IREP {
-    let (irep0, _) = load_irep_0(&mut rite.irep, 0);
-    irep0
+fn rite_to_irep(rite: &mut Rite) -> Result<IREP, Error> {
+    let (irep0, _) = load_irep_0(&mut rite.irep, 0)?;
+    Ok(irep0)
 }
 
 #[derive(Debug, Clone)]
@@ -1331,4 +1362,29 @@ impl ENV {
     pub(crate) fn expired(&self) -> bool {
         self.is_expired.get()
     }
+}
+
+#[cfg(all(test, not(feature = "bigint")))]
+#[test]
+fn eval_rite_load_errors_preserve_frame_depth() {
+    let compile = |code: &str| unsafe {
+        mruby_compiler2_sys::MRubyCompiler2Context::new()
+            .compile(code)
+            .unwrap()
+    };
+    let unsupported = compile("99999999999999999999999");
+    let mut vm = VM::empty();
+    let depth = vm.frames.len();
+    for _ in 0..3 {
+        let mut rite = crate::rite::load(&unsupported).unwrap();
+        let err = vm.eval_rite(&mut rite).unwrap_err();
+        assert!(err.to_string().contains("bigint"));
+    }
+    assert_eq!(vm.frames.len(), depth);
+
+    let valid = compile("42");
+    let mut rite = crate::rite::load(&valid).unwrap();
+    let result = vm.eval_rite(&mut rite).unwrap();
+    assert!(matches!(result.value, RValue::Integer(42)));
+    assert_eq!(vm.frames.len(), depth);
 }

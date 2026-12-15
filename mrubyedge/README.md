@@ -119,6 +119,35 @@ let mut vm = vm::VM::empty();
 mrubyedge::compat::register(&mut vm)?;
 ```
 
+## Opt-in big integers
+
+The `bigint` Cargo feature enables arbitrary-precision integers backed by
+`num-bigint`. It is off by default and adds no dependencies to a default build.
+With the feature enabled, big integer literals are materialized as `Integer`
+values, arithmetic promotes on `i64` overflow, and `2 ** 100` produces an exact
+big integer:
+
+```toml
+[dependencies]
+mrubyedge = { version = "2.1.0", features = ["bigint"] }
+```
+
+```ruby
+a = 99999999999999999999999
+a * 2          # => 199999999999999999999998
+2 ** 100       # => 1267650600228229401496703205376
+a.to_f         # saturates at Infinity for huge magnitudes
+```
+
+Without the feature, loading bytecode that contains a big integer literal
+returns an error whose message names the missing `bigint` feature from
+`VM::try_open` (or `VM::run` when using `VM::open`); it never panics. Integer
+division and `%` keep their existing truncating semantics, and big integers
+follow the same rule. BigInt division by zero raises `ZeroDivisionError`,
+whereas plain Integer division still panics. Bitwise operators, shifts, `chr`
+and `times` on large big integers remain unsupported. Enabling `ruby-compat`
+without `bigint` keeps `succ`/`pred` raising `RangeError` on `i64` overflow.
+
 ## Use Cases
 
 - **Embedded Systems**: Run Ruby in resource-constrained devices

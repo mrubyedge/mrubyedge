@@ -97,10 +97,13 @@ fn succ_and_pred_work() {
     assert_eq!(as_i64(&v[0]), 6);
     assert_eq!(as_i64(&v[1]), 4);
     assert_eq!(as_i64(&v[2]), -1);
-    let msg = eval_err(&mut vm, "((2 ** 62 - 1) * 2 + 1).succ");
-    assert!(msg.contains("RangeError"), "{msg}");
-    let msg = eval_err(&mut vm, "((-2) * (2 ** 62)).pred");
-    assert!(msg.contains("RangeError"), "{msg}");
+    #[cfg(not(feature = "bigint"))]
+    {
+        let msg = eval_err(&mut vm, "((2 ** 62 - 1) * 2 + 1).succ");
+        assert!(msg.contains("RangeError"), "{msg}");
+        let msg = eval_err(&mut vm, "((-2) * (2 ** 62)).pred");
+        assert!(msg.contains("RangeError"), "{msg}");
+    }
 }
 
 #[test]
@@ -169,6 +172,14 @@ fn pow_works() {
     assert!(msg.contains("ArgumentError"), "{msg}");
     let msg = eval_err(&mut vm, "2.pow(2, 0)");
     assert!(msg.contains("ZeroDivisionError"), "{msg}");
+}
+
+#[test]
+fn modular_pow_keeps_exponent_bits_above_u32() {
+    let r = eval_ok(&mut vm(), "[2.pow(2 ** 33, 5), 2.pow(2 ** 33, 7)]");
+    let v = as_vec(&r);
+    assert_eq!(as_i64(&v[0]), 1);
+    assert_eq!(as_i64(&v[1]), 4);
 }
 
 #[test]
@@ -387,7 +398,28 @@ d2 = 1.divmod(a)
 }
 
 #[test]
+#[cfg(not(feature = "bigint"))]
 fn integer_division_overflow_raises() {
-    let msg = eval_err(&mut vm(), "((-2) * (2 ** 62)).divmod(-1)");
-    assert!(msg.contains("RangeError"), "{msg}");
+    for code in [
+        "((-2) * (2 ** 62)).divmod(-1)",
+        "((-2) * (2 ** 62)).div(-1)",
+    ] {
+        let msg = eval_err(&mut vm(), code);
+        assert!(msg.contains("RangeError"), "{msg}");
+    }
+}
+
+#[test]
+#[cfg(feature = "bigint")]
+fn integer_division_overflow_promotes() {
+    let r = eval_ok(
+        &mut vm(),
+        "m = (-2) * (2 ** 62)
+d = m.divmod(-1)
+[m.div(-1).to_s, d[0].to_s, d[1]]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "9223372036854775808");
+    assert_eq!(as_str(&v[1]), "9223372036854775808");
+    assert_eq!(as_i64(&v[2]), 0);
 }

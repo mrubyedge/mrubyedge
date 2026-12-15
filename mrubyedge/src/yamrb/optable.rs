@@ -7,7 +7,13 @@ use crate::Error;
 use crate::rite::insn::{Fetched, OpCode};
 use crate::yamrb::helpers::mrb_call_inspect;
 
+#[cfg(feature = "bigint")]
+use num_bigint::BigInt;
+#[cfg(feature = "bigint")]
+use num_traits::Zero;
+
 use super::prelude::hash::mrb_hash_delete;
+use super::prelude::integer::divide_by_minus_one;
 use super::prelude::object::mrb_object_is_equal;
 use super::value::RHashMap;
 use super::{helpers::mrb_funcall, value::*, vm::*};
@@ -605,6 +611,8 @@ pub(crate) fn op_loadl(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let val = match pool_val {
         RPool::Str(s) => Rc::new(RObject::string(s)),
         RPool::Int(i) => RObject::integer_rc(i),
+        #[cfg(feature = "bigint")]
+        RPool::BigInt(b) => crate::yamrb::bigint::result(b.as_ref().clone()),
         RPool::Float(f) => Rc::new(RObject::float(f)),
         RPool::Data(_) => {
             return Err(Error::Internal(
@@ -1317,13 +1325,17 @@ fn try_fast_op(
             if b == 0 {
                 return None;
             }
-            Ok(RObject::integer_rc(a % b))
+            Ok(RObject::integer_rc(a.wrapping_rem(b)))
         }
         FastOp::IntPow => {
-            // Overflow panics in debug and wraps in release, same as the native.
+            // Overflow falls back to the native method, which promotes to a
+            // bigint when the feature is enabled.
             let base = recv_i?;
             match (arg_i, arg_f) {
-                (Some(exp), _) if exp >= 0 => Ok(RObject::integer_rc(base.pow(exp as u32))),
+                (Some(exp), _) if exp >= 0 => {
+                    let exp = u32::try_from(exp).ok()?;
+                    Ok(RObject::integer_rc(base.checked_pow(exp)?))
+                }
                 (Some(exp), _) => Ok(Rc::new(RObject::float((base as f64).powf(exp as f64)))),
                 (None, Some(exp)) => Ok(Rc::new(RObject::float((base as f64).powf(exp)))),
                 (None, None) => return None,
@@ -2261,10 +2273,39 @@ pub(crate) fn op_add(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let val1 = vm.take_current_regs(a)?;
     let val2 = vm.get_current_regs_cloned(b)?;
     let result = match (&val1.value, &val2.value) {
-        (RValue::Integer(n1), RValue::Integer(n2)) => RObject::integer_rc(n1 + n2),
+        (RValue::Integer(n1), RValue::Integer(n2)) => {
+            #[cfg(feature = "bigint")]
+            {
+                crate::yamrb::bigint::add_i64(*n1, *n2)
+            }
+            #[cfg(not(feature = "bigint"))]
+            {
+                RObject::integer_rc(n1 + n2)
+            }
+        }
         (RValue::Float(n1), RValue::Float(n2)) => Rc::new(RObject::float(n1 + n2)),
         (RValue::Integer(n1), RValue::Float(n2)) => Rc::new(RObject::float(*n1 as f64 + n2)),
         (RValue::Float(n1), RValue::Integer(n2)) => Rc::new(RObject::float(n1 + *n2 as f64)),
+        #[cfg(feature = "bigint")]
+        (RValue::BigInt(n1), RValue::BigInt(n2)) => {
+            crate::yamrb::bigint::result(n1.as_ref() + n2.as_ref())
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::Integer(n1), RValue::BigInt(n2)) => {
+            crate::yamrb::bigint::result(BigInt::from(*n1) + n2.as_ref())
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::BigInt(n1), RValue::Integer(n2)) => {
+            crate::yamrb::bigint::result(n1.as_ref() + BigInt::from(*n2))
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::BigInt(n1), RValue::Float(n2)) => {
+            Rc::new(RObject::float(crate::yamrb::bigint::to_f64(n1) + n2))
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::Float(n1), RValue::BigInt(n2)) => {
+            Rc::new(RObject::float(n1 + crate::yamrb::bigint::to_f64(n2)))
+        }
         (RValue::String(n1, _), RValue::String(n2, _)) => {
             let mut bytes = n1.borrow().to_vec();
             bytes.extend_from_slice(&n2.borrow());
@@ -2285,7 +2326,16 @@ pub(crate) fn op_addi(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let receiver = vm.take_current_regs(a)?;
     let immediate = b as i64;
     let result = match &receiver.value {
-        RValue::Integer(n) => RObject::integer_rc(*n + immediate).with_assigned_object_id(),
+        RValue::Integer(n) => {
+            #[cfg(feature = "bigint")]
+            {
+                crate::yamrb::bigint::add_i64(*n, immediate).with_assigned_object_id()
+            }
+            #[cfg(not(feature = "bigint"))]
+            {
+                RObject::integer_rc(*n + immediate).with_assigned_object_id()
+            }
+        }
         RValue::Float(n) => RObject::float(n + immediate as f64).to_refcount_assigned(),
         _ => mrb_funcall(vm, Some(receiver), "+", &[RObject::integer_rc(immediate)])?,
     };
@@ -2300,7 +2350,14 @@ pub(crate) fn op_sub(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let val2 = vm.get_current_regs_cloned(b)?;
     let result = match (&val1.value, &val2.value) {
         (RValue::Integer(n1), RValue::Integer(n2)) => {
-            RObject::integer(n1 - n2).to_refcount_assigned()
+            #[cfg(feature = "bigint")]
+            {
+                crate::yamrb::bigint::sub_i64(*n1, *n2).with_assigned_object_id()
+            }
+            #[cfg(not(feature = "bigint"))]
+            {
+                RObject::integer(n1 - n2).to_refcount_assigned()
+            }
         }
         (RValue::Float(n1), RValue::Float(n2)) => RObject::float(n1 - n2).to_refcount_assigned(),
         (RValue::Integer(n1), RValue::Float(n2)) => {
@@ -2308,6 +2365,26 @@ pub(crate) fn op_sub(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         }
         (RValue::Float(n1), RValue::Integer(n2)) => {
             RObject::float(n1 - *n2 as f64).to_refcount_assigned()
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::BigInt(n1), RValue::BigInt(n2)) => {
+            crate::yamrb::bigint::result(n1.as_ref() - n2.as_ref())
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::Integer(n1), RValue::BigInt(n2)) => {
+            crate::yamrb::bigint::result(BigInt::from(*n1) - n2.as_ref())
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::BigInt(n1), RValue::Integer(n2)) => {
+            crate::yamrb::bigint::result(n1.as_ref() - BigInt::from(*n2))
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::BigInt(n1), RValue::Float(n2)) => {
+            RObject::float(crate::yamrb::bigint::to_f64(n1) - n2).to_refcount_assigned()
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::Float(n1), RValue::BigInt(n2)) => {
+            RObject::float(n1 - crate::yamrb::bigint::to_f64(n2)).to_refcount_assigned()
         }
         _ => {
             let args = vec![val2.clone()];
@@ -2324,7 +2401,16 @@ pub(crate) fn op_subi(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let receiver = vm.take_current_regs(a)?;
     let immediate = b as i64;
     let result = match &receiver.value {
-        RValue::Integer(n) => RObject::integer_rc(*n - immediate).with_assigned_object_id(),
+        RValue::Integer(n) => {
+            #[cfg(feature = "bigint")]
+            {
+                crate::yamrb::bigint::sub_i64(*n, immediate).with_assigned_object_id()
+            }
+            #[cfg(not(feature = "bigint"))]
+            {
+                RObject::integer_rc(*n - immediate).with_assigned_object_id()
+            }
+        }
         RValue::Float(n) => RObject::float(n - immediate as f64).to_refcount_assigned(),
         _ => mrb_funcall(vm, Some(receiver), "-", &[RObject::integer_rc(immediate)])?,
     };
@@ -2338,7 +2424,20 @@ fn math_immediate_to_local(vm: &mut VM, operand: &Fetched, add: bool) -> Result<
     let amount = if add { c as i64 } else { -(c as i64) };
     let value = vm.get_current_regs_cloned(a)?;
     let result = match &value.value {
-        RValue::Integer(n) => RObject::integer(n + amount).to_refcount_assigned(),
+        RValue::Integer(n) => {
+            #[cfg(feature = "bigint")]
+            {
+                if add {
+                    crate::yamrb::bigint::add_i64(*n, amount).with_assigned_object_id()
+                } else {
+                    crate::yamrb::bigint::sub_i64(*n, c as i64).with_assigned_object_id()
+                }
+            }
+            #[cfg(not(feature = "bigint"))]
+            {
+                RObject::integer(n + amount).to_refcount_assigned()
+            }
+        }
         RValue::Float(n) => RObject::float(n + amount as f64).to_refcount_assigned(),
         _ => {
             // Other receivers are sent the method; the call runs in the window ops.h reserves at R[b].
@@ -2368,7 +2467,14 @@ pub(crate) fn op_mul(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let val2 = vm.get_current_regs_cloned(b)?;
     let result = match (&val1.value, &val2.value) {
         (RValue::Integer(n1), RValue::Integer(n2)) => {
-            RObject::integer(n1 * n2).to_refcount_assigned()
+            #[cfg(feature = "bigint")]
+            {
+                crate::yamrb::bigint::mul_i64(*n1, *n2).with_assigned_object_id()
+            }
+            #[cfg(not(feature = "bigint"))]
+            {
+                RObject::integer(n1 * n2).to_refcount_assigned()
+            }
         }
         (RValue::Float(n1), RValue::Float(n2)) => RObject::float(n1 * n2).to_refcount_assigned(),
         (RValue::Integer(n1), RValue::Float(n2)) => {
@@ -2376,6 +2482,26 @@ pub(crate) fn op_mul(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         }
         (RValue::Float(n1), RValue::Integer(n2)) => {
             RObject::float(n1 * *n2 as f64).to_refcount_assigned()
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::BigInt(n1), RValue::BigInt(n2)) => {
+            crate::yamrb::bigint::result(n1.as_ref() * n2.as_ref())
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::Integer(n1), RValue::BigInt(n2)) => {
+            crate::yamrb::bigint::result(BigInt::from(*n1) * n2.as_ref())
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::BigInt(n1), RValue::Integer(n2)) => {
+            crate::yamrb::bigint::result(n1.as_ref() * BigInt::from(*n2))
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::BigInt(n1), RValue::Float(n2)) => {
+            RObject::float(crate::yamrb::bigint::to_f64(n1) * n2).to_refcount_assigned()
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::Float(n1), RValue::BigInt(n2)) => {
+            RObject::float(n1 * crate::yamrb::bigint::to_f64(n2)).to_refcount_assigned()
         }
         _ => mrb_funcall(vm, Some(val1), "*", &[val2])?,
     };
@@ -2389,6 +2515,9 @@ pub(crate) fn op_div(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let val1 = vm.take_current_regs(a)?;
     let val2 = vm.get_current_regs_cloned(b)?;
     let result = match (&val1.value, &val2.value) {
+        (RValue::Integer(n), RValue::Integer(-1)) => {
+            divide_by_minus_one(*n)?.with_assigned_object_id()
+        }
         (RValue::Integer(n1), RValue::Integer(n2)) => {
             RObject::integer(n1 / n2).to_refcount_assigned()
         }
@@ -2398,6 +2527,35 @@ pub(crate) fn op_div(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
         }
         (RValue::Float(n1), RValue::Integer(n2)) => {
             RObject::float(n1 / *n2 as f64).to_refcount_assigned()
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::BigInt(n1), RValue::BigInt(n2)) => {
+            if n2.is_zero() {
+                return Err(Error::ZeroDivisionError);
+            }
+            crate::yamrb::bigint::result(n1.as_ref() / n2.as_ref())
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::Integer(n1), RValue::BigInt(n2)) => {
+            if n2.is_zero() {
+                return Err(Error::ZeroDivisionError);
+            }
+            crate::yamrb::bigint::result(BigInt::from(*n1) / n2.as_ref())
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::BigInt(n1), RValue::Integer(n2)) => {
+            if *n2 == 0 {
+                return Err(Error::ZeroDivisionError);
+            }
+            crate::yamrb::bigint::result(n1.as_ref() / BigInt::from(*n2))
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::BigInt(n1), RValue::Float(n2)) => {
+            RObject::float(crate::yamrb::bigint::to_f64(n1) / n2).to_refcount_assigned()
+        }
+        #[cfg(feature = "bigint")]
+        (RValue::Float(n1), RValue::BigInt(n2)) => {
+            RObject::float(n1 / crate::yamrb::bigint::to_f64(n2)).to_refcount_assigned()
         }
         _ => mrb_funcall(vm, Some(val1), "/", &[val2])?,
     };
@@ -2413,6 +2571,13 @@ fn compare_via_spaceship(
     val2: Rc<RObject>,
     op: &str,
 ) -> Result<Rc<RObject>, Error> {
+    #[cfg(feature = "bigint")]
+    if let (RValue::BigInt(_), RValue::Float(f)) | (RValue::Float(f), RValue::BigInt(_)) =
+        (&val1.value, &val2.value)
+        && f.is_nan()
+    {
+        return Ok(RObject::boolean_rc(false));
+    }
     let r = mrb_funcall(vm, Some(val1), "<=>", std::slice::from_ref(&val2))?;
     match r.value {
         RValue::Nil => Err(Error::ArgumentError("comparison failed".into())),

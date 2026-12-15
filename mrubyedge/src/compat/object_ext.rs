@@ -157,6 +157,8 @@ fn cm_kernel_integer(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
     match &a.value {
         RValue::Integer(n) => Ok(RObject::integer_rc(*n)),
         RValue::Float(f) => Ok(RObject::integer_rc(*f as i64)),
+        #[cfg(feature = "bigint")]
+        RValue::BigInt(_) => Ok(a.clone()),
         RValue::String(b, _) => {
             let s = String::from_utf8_lossy(&b.borrow()).trim().to_string();
             s.parse::<i64>()
@@ -175,6 +177,8 @@ fn cm_kernel_float(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Er
     match &a.value {
         RValue::Integer(n) => Ok(Rc::new(RObject::float(*n as f64))),
         RValue::Float(f) => Ok(Rc::new(RObject::float(*f))),
+        #[cfg(feature = "bigint")]
+        RValue::BigInt(b) => Ok(Rc::new(RObject::float(crate::yamrb::bigint::to_f64(b)))),
         RValue::String(b, _) => {
             let s = String::from_utf8_lossy(&b.borrow()).trim().to_string();
             s.parse::<f64>()

@@ -2,9 +2,15 @@
 
 use std::rc::Rc;
 
+#[cfg(feature = "bigint")]
+use num_bigint::BigInt;
+#[cfg(feature = "bigint")]
+use num_traits::{ToPrimitive, Zero};
+
 use crate::Error;
 use crate::compat::util::{arg_f64, arg_i64, class_rc, native};
 use crate::yamrb::helpers::mrb_define_cmethod;
+use crate::yamrb::prelude::integer::divide_by_minus_one;
 use crate::yamrb::value::{RClass, RObject, RValue};
 use crate::yamrb::vm::VM;
 
@@ -15,8 +21,17 @@ type CMethod = fn(&mut VM, &[Rc<RObject>]) -> Result<Rc<RObject>, Error>;
 fn int_of(vm: &mut VM) -> Result<i64, Error> {
     match &vm.getself()?.value {
         RValue::Integer(n) => Ok(*n),
+        #[cfg(feature = "bigint")]
+        RValue::BigInt(b) => b
+            .to_i64()
+            .ok_or_else(|| Error::RangeError("big integer too large".into())),
         _ => Err(Error::RuntimeError("receiver is not an Integer".into())),
     }
+}
+
+#[cfg(feature = "bigint")]
+fn int_big_of(obj: &Rc<RObject>) -> Option<BigInt> {
+    crate::yamrb::bigint::as_bigint(&obj.value)
 }
 
 fn float_of(vm: &mut VM) -> Result<f64, Error> {
@@ -99,10 +114,22 @@ fn cm_numeric_step(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Err
 
 // Integer#even? / #odd?.
 fn cm_integer_even(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    #[cfg(feature = "bigint")]
+    if let RValue::BigInt(b) = &vm.getself()?.value {
+        return Ok(RObject::boolean_rc(
+            (b.as_ref() % BigInt::from(2)).is_zero(),
+        ));
+    }
     Ok(RObject::boolean_rc(int_of(vm)? % 2 == 0))
 }
 
 fn cm_integer_odd(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    #[cfg(feature = "bigint")]
+    if let RValue::BigInt(b) = &vm.getself()?.value {
+        return Ok(RObject::boolean_rc(
+            !(b.as_ref() % BigInt::from(2)).is_zero(),
+        ));
+    }
     Ok(RObject::boolean_rc(int_of(vm)? % 2 != 0))
 }
 
@@ -130,6 +157,15 @@ fn sign_predicates(vm: &mut VM, want: u8) -> Result<Rc<RObject>, Error> {
 }
 
 // Integer#succ / #pred.
+#[cfg(feature = "bigint")]
+fn cm_integer_succ(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let this = vm.getself()?;
+    let n = int_big_of(&this)
+        .ok_or_else(|| Error::RuntimeError("receiver is not an Integer".into()))?;
+    Ok(crate::yamrb::bigint::result(n + BigInt::from(1)))
+}
+
+#[cfg(not(feature = "bigint"))]
 fn cm_integer_succ(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     int_of(vm)?
         .checked_add(1)
@@ -137,6 +173,15 @@ fn cm_integer_succ(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Er
         .ok_or_else(|| Error::RangeError("integer overflow".into()))
 }
 
+#[cfg(feature = "bigint")]
+fn cm_integer_pred(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let this = vm.getself()?;
+    let n = int_big_of(&this)
+        .ok_or_else(|| Error::RuntimeError("receiver is not an Integer".into()))?;
+    Ok(crate::yamrb::bigint::result(n - BigInt::from(1)))
+}
+
+#[cfg(not(feature = "bigint"))]
 fn cm_integer_pred(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     int_of(vm)?
         .checked_sub(1)
@@ -165,31 +210,75 @@ fn mod_f64(a: f64, b: f64) -> f64 {
 
 // Integer#divmod(n): [quotient, modulus] following Ruby's floored division.
 fn cm_integer_divmod(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    #[cfg(feature = "bigint")]
+    {
+        let this = vm.getself()?;
+        let positional = pos_args(args);
+        let other = positional
+            .first()
+            .ok_or_else(|| Error::ArgumentError("missing argument at arg 0".into()))?;
+        if matches!(this.value, RValue::BigInt(_)) || matches!(other.value, RValue::BigInt(_)) {
+            let a = int_big_of(&this)
+                .ok_or_else(|| Error::RuntimeError("receiver is not an Integer".into()))?;
+            let b = int_big_of(other).ok_or(Error::TypeMismatch)?;
+            if b.is_zero() {
+                return Err(Error::ZeroDivisionError);
+            }
+            let (q, r) = crate::yamrb::bigint::floored_div_rem(&a, &b);
+            return Ok(RObject::array(vec![
+                crate::yamrb::bigint::result(q),
+                crate::yamrb::bigint::result(r),
+            ])
+            .to_refcount_assigned());
+        }
+    }
+
     let a = int_of(vm)?;
     let b = arg_i64(pos_args(args), 0)?;
     if b == 0 {
         return Err(Error::ZeroDivisionError);
     }
-    // i64::MIN / -1 overflows; the true quotient has no i64 representation.
     let (q, r) = if b == -1 {
-        (
-            a.checked_neg()
-                .ok_or_else(|| Error::RangeError("integer overflow".into()))?,
-            0,
-        )
+        (divide_by_minus_one(a)?, 0)
     } else {
         // The floored quotient fits in i64 for every other divisor; compute the
         // intermediate in i128 so `a - r` cannot overflow.
         let r = mod_i64(a, b);
         let q = ((a as i128 - r as i128) / b as i128) as i64;
-        (q, r)
+        (RObject::integer_rc(q), r)
     };
-    Ok(RObject::array(vec![RObject::integer_rc(q), RObject::integer_rc(r)]).to_refcount_assigned())
+    Ok(RObject::array(vec![q, RObject::integer_rc(r)]).to_refcount_assigned())
 }
 
 // Integer#modulo(n): Ruby's floored modulo, result carries the divisor's
 // sign.
 fn cm_integer_mod(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    #[cfg(feature = "bigint")]
+    {
+        let this = vm.getself()?;
+        let positional = pos_args(args);
+        let first = positional
+            .first()
+            .ok_or_else(|| Error::ArgumentError("missing argument at arg 0".into()))?;
+        if matches!(this.value, RValue::BigInt(_)) || matches!(first.value, RValue::BigInt(_)) {
+            if let RValue::Float(b) = &first.value {
+                if *b == 0.0 {
+                    return Err(Error::ZeroDivisionError);
+                }
+                let a: f64 = this.as_ref().try_into()?;
+                return Ok(Rc::new(RObject::float(mod_f64(a, *b))));
+            }
+            let a = int_big_of(&this)
+                .ok_or_else(|| Error::RuntimeError("receiver is not an Integer".into()))?;
+            let b = int_big_of(first).ok_or(Error::TypeMismatch)?;
+            if b.is_zero() {
+                return Err(Error::ZeroDivisionError);
+            }
+            let (_, r) = crate::yamrb::bigint::floored_div_rem(&a, &b);
+            return Ok(crate::yamrb::bigint::result(r));
+        }
+    }
+
     let a = int_of(vm)?;
     let first = pos_args(args)
         .first()
@@ -252,22 +341,80 @@ fn cm_float_remainder(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, 
 
 // Integer#fdiv(n).
 fn cm_integer_fdiv(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
-    let a = int_of(vm)?;
-    Ok(Rc::new(RObject::float(
-        a as f64 / arg_f64(pos_args(args), 0)?,
-    )))
+    let a = float_of(vm)?;
+    Ok(Rc::new(RObject::float(a / arg_f64(pos_args(args), 0)?)))
 }
 
 // Integer#div(n): floored integer quotient.
 fn cm_integer_div(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    #[cfg(feature = "bigint")]
+    {
+        let this = vm.getself()?;
+        let positional = pos_args(args);
+        let other = positional
+            .first()
+            .ok_or_else(|| Error::ArgumentError("missing argument at arg 0".into()))?;
+        if matches!(this.value, RValue::BigInt(_)) || matches!(other.value, RValue::BigInt(_)) {
+            let a = int_big_of(&this)
+                .ok_or_else(|| Error::RuntimeError("receiver is not an Integer".into()))?;
+            let b = int_big_of(other).ok_or(Error::TypeMismatch)?;
+            if b.is_zero() {
+                return Err(Error::ZeroDivisionError);
+            }
+            let (q, _) = crate::yamrb::bigint::floored_div_rem(&a, &b);
+            return Ok(crate::yamrb::bigint::result(q));
+        }
+    }
+
     let b = arg_i64(pos_args(args), 0)?;
     if b == 0 {
         return Err(Error::ZeroDivisionError);
     }
-    Ok(RObject::integer_rc(int_of(vm)?.div_euclid(b)))
+    let a = int_of(vm)?;
+    if b == -1 {
+        return divide_by_minus_one(a);
+    }
+    Ok(RObject::integer_rc(a.div_euclid(b)))
 }
 
 // Integer#pow(e, mod = nil): modular exponentiation when mod is given.
+#[cfg(feature = "bigint")]
+fn cm_integer_pow(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    let this = vm.getself()?;
+    let base = int_big_of(&this)
+        .ok_or_else(|| Error::RuntimeError("receiver is not an Integer".into()))?;
+    let positional = pos_args(args);
+    let exp_obj = positional
+        .first()
+        .ok_or_else(|| Error::ArgumentError("missing argument at arg 0".into()))?;
+    let exp = int_big_of(exp_obj).ok_or(Error::TypeMismatch)?;
+    if exp < BigInt::from(0) {
+        return Err(Error::ArgumentError("negative exponent".into()));
+    }
+    if positional.len() > 1 {
+        let modulus = int_big_of(&positional[1]).ok_or(Error::TypeMismatch)?;
+        if modulus.is_zero() {
+            return Err(Error::ZeroDivisionError);
+        }
+        let mut result = BigInt::from(1);
+        let mut b = base % &modulus;
+        // Modular exponentiation only needs the exponent's bits, not a u32.
+        for bit in 0..exp.bits() {
+            if exp.bit(bit) {
+                result = result * &b % &modulus;
+            }
+            b = &b * &b % &modulus;
+        }
+        return Ok(crate::yamrb::bigint::result(result));
+    }
+
+    let exp = exp
+        .to_u32()
+        .ok_or_else(|| Error::RangeError("exponent too large".into()))?;
+    Ok(crate::yamrb::bigint::result(base.pow(exp)))
+}
+
+#[cfg(not(feature = "bigint"))]
 fn cm_integer_pow(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let base = int_of(vm)?;
     let positional = pos_args(args);

@@ -24,6 +24,25 @@ fn fast_int_mod_matches_native_test() {
 }
 
 #[test]
+fn int_mod_handles_i64_min_on_cold_and_warm_sends() {
+    use mrubyedge::yamrb::value::ValueEquality::{Array, Integer};
+
+    let code = "
+    def remainder(x)
+      x % -1
+    end
+    min = (-2) * (2 ** 62)
+    [remainder(min), remainder(min), min % -1.0]
+    ";
+    let binary = mrbc_compile("mod_min", code);
+    let mut rite = mrubyedge::rite::load(&binary).unwrap();
+    let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
+    let result = vm.run().unwrap();
+    assert_eq!(result.as_eq_value(), Array(vec![Integer(0); 3]));
+    assert_eq!(vm.fast_native_hits.get(), 1);
+}
+
+#[test]
 fn fast_int_pow_matches_native_test() {
     let code = "
     [(2 ** 8), (2 ** 0), (2 ** 62), ((2 ** 8).class == Integer)]
