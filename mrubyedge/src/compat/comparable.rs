@@ -50,7 +50,17 @@ fn cm_comparable_ge(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Er
 
 fn cm_comparable_eq(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let o = arg(args)?;
-    Ok(ret_bool(matches!(cmp(vm, o)?, Some(0))))
+    match cmp(vm, o) {
+        Ok(Some(0)) => Ok(ret_bool(true)),
+        Ok(_) => Ok(ret_bool(false)),
+        // Core Object#<=> raises ArgumentError for incompatible types (e.g. `1 <=> nil`).
+        // Treat incomparable operands as not equal, matching Ruby's Comparable#==.
+        Err(Error::ArgumentError(_)) => {
+            vm.exception.take();
+            Ok(ret_bool(false))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 fn arg_pair(args: &[Rc<RObject>]) -> Result<(Rc<RObject>, Rc<RObject>), Error> {
