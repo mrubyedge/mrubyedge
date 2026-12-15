@@ -349,6 +349,46 @@ a == b
     }
 
     #[test]
+    fn bigint_float_comparisons_keep_low_bits() {
+        for code in [
+            "a = 2 ** 100; a == a.to_f",
+            "a = 2 ** 100; a.to_f == a",
+            "a = 2 ** 100; a.to_f != a + 1",
+            "a = 2 ** 100; a + 1 > a.to_f",
+            "a = 2 ** 100; a.to_f > a - 1",
+            "a = 2 ** 100; -a - 1 < -a.to_f",
+            "a = 2 ** 2000; a < a.to_f",
+            "a = 2 ** 2000; -a.to_f < -a",
+        ] {
+            assert!(run_bool(code), "{code}");
+        }
+        assert!(!run_bool("a = 2 ** 100; a != a.to_f"));
+        assert!(!run_bool("a = 2 ** 100; a + 1 == a.to_f"));
+        assert_eq!(run_int("a = 2 ** 100; (a + 1) <=> a.to_f"), 1);
+        assert_eq!(run_int("a = 2 ** 100; a.to_f <=> (a + 1)"), -1);
+    }
+
+    #[test]
+    fn bigint_comparisons_with_nan_are_unordered() {
+        assert!(matches!(
+            run("(2 ** 100) <=> (0.0 / 0.0)").value,
+            RValue::Nil
+        ));
+        assert!(!run_bool("(0.0 / 0.0) >= (2 ** 100)"));
+        assert!(!run_bool("(2 ** 100) == (0.0 / 0.0)"));
+    }
+
+    #[test]
+    fn bigint_case_equality_uses_numeric_values() {
+        assert!(run_bool("a = 2 ** 100; a === 2 ** 100"));
+        assert!(run_bool("a = 2 ** 100; a === a.to_f"));
+        assert_eq!(
+            run_int("a = 2 ** 100; case a; when a+1; 0; when a; 1; else; 2; end"),
+            1
+        );
+    }
+
+    #[test]
     fn spaceship_orders_bigints() {
         assert_eq!(
             run_int("99999999999999999999999 <=> 99999999999999999999998"),
@@ -522,6 +562,18 @@ b = a - 1
             assert_eq!(bools, [true, true, true, false, true, true]);
             assert_eq!(i64::try_from(arr[0].as_ref()).unwrap(), 9);
             assert_eq!(i64::try_from(arr[7].as_ref()).unwrap(), 376);
+        }
+
+        #[test]
+        fn compat_bigint_comparisons_agree_with_comparable() {
+            let values = compat_array(
+                "a = 2 ** 100; f = a.to_f; [a == f, a.between?(f, f), (a+1).between?(f, f)]",
+            );
+            let values: Vec<bool> = values
+                .iter()
+                .map(|v| v.as_ref().try_into().unwrap())
+                .collect();
+            assert_eq!(values, [true, true, false]);
         }
 
         #[test]

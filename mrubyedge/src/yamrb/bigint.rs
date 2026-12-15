@@ -4,7 +4,7 @@ use std::rc::Rc;
 use num_bigint::{BigInt, Sign};
 #[cfg(all(feature = "bigint", feature = "ruby-compat"))]
 use num_traits::Zero;
-use num_traits::{Num, ToPrimitive};
+use num_traits::{FromPrimitive, Num, ToPrimitive};
 
 use crate::Error;
 use crate::yamrb::value::{RObject, RValue};
@@ -87,6 +87,19 @@ pub(crate) fn abs_i64(n: i64) -> Rc<RObject> {
     }
 }
 
+// Compare the float's integer part exactly, then break ties with its fraction.
+// Converting the integer to f64 would lose low bits or overflow to infinity.
+pub(crate) fn compare_float(n: &BigInt, f: f64) -> Option<Ordering> {
+    if !f.is_finite() {
+        // Every integer is finite. NaN remains unordered.
+        return 0.0_f64.partial_cmp(&f);
+    }
+    match n.cmp(&BigInt::from_f64(f)?) {
+        Ordering::Equal => 0.0_f64.partial_cmp(&f.fract()),
+        ord => Some(ord),
+    }
+}
+
 /// Ordering for numeric pairs. `None` for non-numeric operands or NaN floats.
 pub(crate) fn compare(l: &RValue, r: &RValue) -> Option<Ordering> {
     match (l, r) {
@@ -97,8 +110,8 @@ pub(crate) fn compare(l: &RValue, r: &RValue) -> Option<Ordering> {
         (RValue::BigInt(a), RValue::BigInt(b)) => Some(a.as_ref().cmp(b.as_ref())),
         (RValue::BigInt(a), RValue::Integer(b)) => Some(a.as_ref().cmp(&BigInt::from(*b))),
         (RValue::Integer(a), RValue::BigInt(b)) => Some(BigInt::from(*a).cmp(b.as_ref())),
-        (RValue::BigInt(a), RValue::Float(b)) => to_f64(a).partial_cmp(b),
-        (RValue::Float(a), RValue::BigInt(b)) => a.partial_cmp(&to_f64(b)),
+        (RValue::BigInt(a), RValue::Float(b)) => compare_float(a, *b),
+        (RValue::Float(a), RValue::BigInt(b)) => compare_float(b, *a).map(Ordering::reverse),
         _ => None,
     }
 }

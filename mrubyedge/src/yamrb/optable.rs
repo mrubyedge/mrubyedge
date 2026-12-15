@@ -2571,6 +2571,13 @@ fn compare_via_spaceship(
     val2: Rc<RObject>,
     op: &str,
 ) -> Result<Rc<RObject>, Error> {
+    #[cfg(feature = "bigint")]
+    if let (RValue::BigInt(_), RValue::Float(f)) | (RValue::Float(f), RValue::BigInt(_)) =
+        (&val1.value, &val2.value)
+        && f.is_nan()
+    {
+        return Ok(RObject::boolean_rc(false));
+    }
     let r = mrb_funcall(vm, Some(val1), "<=>", std::slice::from_ref(&val2))?;
     match r.value {
         RValue::Nil => Err(Error::ArgumentError("comparison failed".into())),
