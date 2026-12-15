@@ -390,7 +390,28 @@ d2 = 1.divmod(a)
 }
 
 #[test]
+#[cfg(not(feature = "bigint"))]
 fn integer_division_overflow_raises() {
-    let msg = eval_err(&mut vm(), "((-2) * (2 ** 62)).divmod(-1)");
-    assert!(msg.contains("RangeError"), "{msg}");
+    for code in [
+        "((-2) * (2 ** 62)).divmod(-1)",
+        "((-2) * (2 ** 62)).div(-1)",
+    ] {
+        let msg = eval_err(&mut vm(), code);
+        assert!(msg.contains("RangeError"), "{msg}");
+    }
+}
+
+#[test]
+#[cfg(feature = "bigint")]
+fn integer_division_overflow_promotes() {
+    let r = eval_ok(
+        &mut vm(),
+        "m = (-2) * (2 ** 62)
+d = m.divmod(-1)
+[m.div(-1).to_s, d[0].to_s, d[1]]",
+    );
+    let v = as_vec(&r);
+    assert_eq!(as_str(&v[0]), "9223372036854775808");
+    assert_eq!(as_str(&v[1]), "9223372036854775808");
+    assert_eq!(as_i64(&v[2]), 0);
 }

@@ -125,13 +125,30 @@ fn mrb_integer_times(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
     vm.getself()
 }
 
+// Dividing i64::MIN by -1 is the only signed division that overflows.
+pub(crate) fn divide_by_minus_one(n: i64) -> Result<Rc<RObject>, Error> {
+    #[cfg(feature = "bigint")]
+    {
+        Ok(crate::yamrb::bigint::neg_i64(n))
+    }
+    #[cfg(not(feature = "bigint"))]
+    {
+        n.checked_neg()
+            .map(RObject::integer_rc)
+            .ok_or_else(|| Error::RangeError("integer overflow".into()))
+    }
+}
+
 fn mrb_integer_mod(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let lhs = vm.getself()?;
     let rhs = &args[0];
 
     match (&lhs.value, &rhs.value) {
-        (RValue::Integer(a), RValue::Integer(b)) => Ok(RObject::integer_rc(a % b)),
-        (RValue::Integer(a), RValue::Float(b)) => Ok(RObject::integer_rc(*a % (*b as i64))),
+        // The remainder is zero even when the quotient does not fit in i64.
+        (RValue::Integer(a), RValue::Integer(b)) => Ok(RObject::integer_rc(a.wrapping_rem(*b))),
+        (RValue::Integer(a), RValue::Float(b)) => {
+            Ok(RObject::integer_rc(a.wrapping_rem(*b as i64)))
+        }
         #[cfg(feature = "bigint")]
         (RValue::BigInt(a), RValue::BigInt(b)) => {
             if b.is_zero() {

@@ -10,6 +10,7 @@ use num_traits::{ToPrimitive, Zero};
 use crate::Error;
 use crate::compat::util::{arg_f64, arg_i64, class_rc, native};
 use crate::yamrb::helpers::mrb_define_cmethod;
+use crate::yamrb::prelude::integer::divide_by_minus_one;
 use crate::yamrb::value::{RClass, RObject, RValue};
 use crate::yamrb::vm::VM;
 
@@ -237,21 +238,16 @@ fn cm_integer_divmod(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, E
     if b == 0 {
         return Err(Error::ZeroDivisionError);
     }
-    // i64::MIN / -1 overflows; the true quotient has no i64 representation.
     let (q, r) = if b == -1 {
-        (
-            a.checked_neg()
-                .ok_or_else(|| Error::RangeError("integer overflow".into()))?,
-            0,
-        )
+        (divide_by_minus_one(a)?, 0)
     } else {
         // The floored quotient fits in i64 for every other divisor; compute the
         // intermediate in i128 so `a - r` cannot overflow.
         let r = mod_i64(a, b);
         let q = ((a as i128 - r as i128) / b as i128) as i64;
-        (q, r)
+        (RObject::integer_rc(q), r)
     };
-    Ok(RObject::array(vec![RObject::integer_rc(q), RObject::integer_rc(r)]).to_refcount_assigned())
+    Ok(RObject::array(vec![q, RObject::integer_rc(r)]).to_refcount_assigned())
 }
 
 // Integer#modulo(n): Ruby's floored modulo, result carries the divisor's
@@ -374,7 +370,11 @@ fn cm_integer_div(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Erro
     if b == 0 {
         return Err(Error::ZeroDivisionError);
     }
-    Ok(RObject::integer_rc(int_of(vm)?.div_euclid(b)))
+    let a = int_of(vm)?;
+    if b == -1 {
+        return divide_by_minus_one(a);
+    }
+    Ok(RObject::integer_rc(a.div_euclid(b)))
 }
 
 // Integer#pow(e, mod = nil): modular exponentiation when mod is given.

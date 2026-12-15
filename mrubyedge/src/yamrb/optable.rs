@@ -13,6 +13,7 @@ use num_bigint::BigInt;
 use num_traits::Zero;
 
 use super::prelude::hash::mrb_hash_delete;
+use super::prelude::integer::divide_by_minus_one;
 use super::prelude::object::mrb_object_is_equal;
 use super::value::RHashMap;
 use super::{helpers::mrb_funcall, value::*, vm::*};
@@ -1324,7 +1325,7 @@ fn try_fast_op(
             if b == 0 {
                 return None;
             }
-            Ok(RObject::integer_rc(a % b))
+            Ok(RObject::integer_rc(a.wrapping_rem(b)))
         }
         FastOp::IntPow => {
             // Overflow falls back to the native method, which promotes to a
@@ -2514,6 +2515,9 @@ pub(crate) fn op_div(vm: &mut VM, operand: &Fetched) -> Result<(), Error> {
     let val1 = vm.take_current_regs(a)?;
     let val2 = vm.get_current_regs_cloned(b)?;
     let result = match (&val1.value, &val2.value) {
+        (RValue::Integer(n), RValue::Integer(-1)) => {
+            divide_by_minus_one(*n)?.with_assigned_object_id()
+        }
         (RValue::Integer(n1), RValue::Integer(n2)) => {
             RObject::integer(n1 / n2).to_refcount_assigned()
         }

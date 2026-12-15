@@ -253,6 +253,14 @@ a == b
     }
 
     #[test]
+    fn division_of_i64_min_by_minus_one_promotes() {
+        assert_eq!(
+            run_bigint("x = (-2) * (2 ** 62); x / -1"),
+            BigInt::from(1) << 63
+        );
+    }
+
+    #[test]
     fn bigint_division_truncates_toward_zero() {
         let a = -parse(10, "99999999999999999999999");
         let b = parse(10, "12345678901234567890");
@@ -655,6 +663,18 @@ a = 99999999999999999999999
 #[cfg(not(feature = "bigint"))]
 mod disabled {
     use super::*;
+
+    #[test]
+    fn division_of_i64_min_by_minus_one_raises() {
+        let binary = mrbc_compile("div_min", "x = (-2) * (2 ** 62); x / -1");
+        let mut rite = mrubyedge::rite::load(&binary).unwrap();
+        let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
+        let err = vm.run().unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<mrubyedge::Error>(),
+            Some(mrubyedge::Error::RangeError(_))
+        ));
+    }
 
     #[test]
     fn a_bigint_literal_requires_the_feature() {
