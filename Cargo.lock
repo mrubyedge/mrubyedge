@@ -618,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "mrubyedge"
-version = "2.1.3"
+version = "2.2.0"
 dependencies = [
  "criterion",
  "fnv",
@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "mrubyedge-cli"
-version = "2.1.3"
+version = "2.2.0"
 dependencies = [
  "askama",
  "clap",
