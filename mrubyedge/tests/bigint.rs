@@ -692,11 +692,12 @@ mod disabled {
     }
 
     #[test]
-    fn open_defers_the_load_error_to_run() {
+    fn open_reports_the_load_error_on_every_run() {
         let binary = mrbc_compile("bigint_off_run", "99999999999999999999999");
         let mut rite = mrubyedge::rite::load(&binary).unwrap();
         let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
-        let err = vm.run().unwrap_err();
-        assert!(err.to_string().contains("bigint"));
+        for _ in 0..2 {
+            assert!(matches!(vm.run(), Err(err) if err.to_string().contains("bigint")));
+        }
     }
 }

@@ -277,12 +277,12 @@ impl RFnStack {
 impl VM {
     /// Builds a VM from a parsed Rite chunk, consuming the bytecode and
     /// preparing the VM so it can be executed via [`VM::run`].
+    /// If decoding fails, every call to [`VM::run`] returns the load error.
+    /// Use [`VM::try_open`] to handle the error at construction time.
     pub fn open(rite: &mut Rite) -> VM {
         match Self::try_open(rite) {
             Ok(vm) => vm,
             Err(err) => {
-                // Keep the infallible constructor: the decode error is
-                // reported by the first `run`.
                 let mut vm = Self::empty();
                 vm.load_error = Some(err);
                 vm
@@ -614,8 +614,8 @@ impl VM {
     /// register 0 or propagating any raised exception as an error. The
     /// top-level `self` is initialized automatically before evaluation.
     pub fn run(&mut self) -> Result<Rc<RObject>, Box<dyn std::error::Error>> {
-        if let Some(err) = self.load_error.take() {
-            return Err(err.into());
+        if let Some(err) = &self.load_error {
+            return Err(err.clone().into());
         }
         let depth = self.frames.len();
         self.enter_frame();
@@ -654,9 +654,9 @@ impl VM {
         &mut self,
         rite: &mut Rite,
     ) -> Result<Rc<RObject>, Box<dyn std::error::Error>> {
+        let irep = rite_to_irep(rite)?;
         let depth = self.frames.len();
         self.enter_frame();
-        let irep = rite_to_irep(rite)?;
         self.pc.set(0);
         self.current_irep = Rc::new(irep);
 
@@ -1362,4 +1362,29 @@ impl ENV {
     pub(crate) fn expired(&self) -> bool {
         self.is_expired.get()
     }
+}
+
+#[cfg(all(test, not(feature = "bigint")))]
+#[test]
+fn eval_rite_load_errors_preserve_frame_depth() {
+    let compile = |code: &str| unsafe {
+        mruby_compiler2_sys::MRubyCompiler2Context::new()
+            .compile(code)
+            .unwrap()
+    };
+    let unsupported = compile("99999999999999999999999");
+    let mut vm = VM::empty();
+    let depth = vm.frames.len();
+    for _ in 0..3 {
+        let mut rite = crate::rite::load(&unsupported).unwrap();
+        let err = vm.eval_rite(&mut rite).unwrap_err();
+        assert!(err.to_string().contains("bigint"));
+    }
+    assert_eq!(vm.frames.len(), depth);
+
+    let valid = compile("42");
+    let mut rite = crate::rite::load(&valid).unwrap();
+    let result = vm.eval_rite(&mut rite).unwrap();
+    assert!(matches!(result.value, RValue::Integer(42)));
+    assert_eq!(vm.frames.len(), depth);
 }
