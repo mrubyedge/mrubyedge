@@ -21,7 +21,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-mrubyedge = "2.1.0"
+mrubyedge = "2.2.0"
 ```
 
 ## Usage
@@ -109,7 +109,7 @@ core VM unchanged. Register the layer after building a VM:
 
 ```toml
 [dependencies]
-mrubyedge = { version = "2.1.0", features = ["ruby-compat"] }
+mrubyedge = { version = "2.2.0", features = ["ruby-compat"] }
 ```
 
 ```rust
@@ -129,7 +129,7 @@ big integer:
 
 ```toml
 [dependencies]
-mrubyedge = { version = "2.1.0", features = ["bigint"] }
+mrubyedge = { version = "2.2.0", features = ["bigint"] }
 ```
 
 ```ruby
