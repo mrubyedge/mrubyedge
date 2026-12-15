@@ -439,3 +439,55 @@ X
         "bare top-level X should not resolve C::X"
     );
 }
+
+#[test]
+fn method_defined_checks_instance_methods_and_optional_ancestors() {
+    let script = r#"
+module Feature
+  def mixed; end
+end
+module Wrapper
+  include Feature
+end
+class Parent
+  def inherited_method; end
+end
+class Child < Parent
+  include Wrapper
+  def direct; end
+  def self.singleton_only; end
+end
+
+Feature.method_defined?(:mixed, false) &&
+  Wrapper.method_defined?(:mixed) &&
+  Wrapper.method_defined?(:mixed, false) == false &&
+  Child.method_defined?("direct", false) &&
+  Child.method_defined?(:inherited_method) &&
+  Child.method_defined?(:inherited_method, false) == false &&
+  Child.method_defined?(:mixed) &&
+  Child.method_defined?(:mixed, false) == false &&
+  Child.method_defined?(:singleton_only) == false &&
+  Child.method_defined?(:missing) == false
+"#;
+    let binary = mrbc_compile("method_defined", script);
+    let mut rite = mrubyedge::rite::load(&binary).unwrap();
+    let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
+    let result = vm.run().unwrap();
+    assert!(bool::try_from(result.as_ref()).unwrap());
+}
+
+#[test]
+fn method_defined_rejects_wrong_arity() {
+    for script in [
+        "Object.method_defined?",
+        "Object.method_defined?(:to_s, true, false)",
+    ] {
+        let binary = mrbc_compile("method_defined_arity", script);
+        let mut rite = mrubyedge::rite::load(&binary).unwrap();
+        let mut vm = mrubyedge::yamrb::vm::VM::open(&mut rite);
+        assert!(matches!(
+            vm.run().unwrap_err().downcast_ref::<mrubyedge::Error>(),
+            Some(mrubyedge::Error::ArgumentError(_))
+        ));
+    }
+}

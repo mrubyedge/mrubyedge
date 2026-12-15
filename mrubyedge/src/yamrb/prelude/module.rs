@@ -10,6 +10,12 @@ pub(crate) fn initialize_module(vm: &mut VM) {
     mrb_define_cmethod(
         vm,
         module_class.clone(),
+        "method_defined?",
+        Box::new(mrb_module_method_defined),
+    );
+    mrb_define_cmethod(
+        vm,
+        module_class.clone(),
         "include",
         Box::new(mrb_module_include),
     );
@@ -89,4 +95,24 @@ fn mrb_module_ancestors(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject
         .map(|m| RObject::module(m.clone()).to_refcount_assigned())
         .collect();
     Ok(RObject::array(ancestors).to_refcount_assigned())
+}
+
+fn mrb_module_method_defined(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(Error::ArgumentError(format!(
+            "wrong number of arguments (given {}, expected 1..2)",
+            args.len()
+        )));
+    }
+    let name = args[0].intern()?.name;
+    let inherit = args.get(1).is_none_or(|arg| arg.is_truthy());
+    let defines = |module: &Rc<RModule>| module.procs.borrow().contains_key(name.as_ref());
+    let found = match &vm.getself()?.value {
+        RValue::Class(class) if inherit => build_lookup_chain(class).iter().any(defines),
+        RValue::Module(module) if inherit => build_module_lookup_chain(module).iter().any(defines),
+        RValue::Class(class) => defines(&class.module),
+        RValue::Module(module) => defines(module),
+        _ => return Err(Error::TypeMismatch),
+    };
+    Ok(RObject::boolean_rc(found))
 }
