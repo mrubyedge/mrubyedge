@@ -105,3 +105,36 @@ b = Level.new(2)
     assert!(as_bool(&check("a == Level.new(1)")));
     assert!(!as_bool(&check("a.between?(b, Level.new(3))")));
 }
+
+#[test]
+fn equal_with_incompatible_type_returns_false() {
+    let mut vm = vm();
+    let r = eval_ok(&mut vm, "[1, nil, 'a'].index(nil)");
+    assert_eq!(as_i64(&r), 1);
+    assert!(!as_bool(&eval_ok(&mut vm, "1.send(:==, nil)")));
+    assert!(!as_bool(&eval_ok(&mut vm, "1.send(:==, '1')")));
+}
+
+#[test]
+fn equality_propagates_comparator_errors() {
+    for (body, expected) in [
+        (
+            "raise ArgumentError, 'custom comparison'",
+            "custom comparison",
+        ),
+        ("'oops'", "bad <=> result"),
+    ] {
+        let mut vm = vm();
+        let src = format!(
+            "class Broken
+               include Comparable
+               def <=>(other)
+                 {body}
+               end
+             end
+             Broken.new.send(:==, Broken.new)"
+        );
+        let error = eval_err(&mut vm, &src);
+        assert!(error.contains(expected), "{error}");
+    }
+}
