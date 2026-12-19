@@ -114,3 +114,27 @@ fn equal_with_incompatible_type_returns_false() {
     assert!(!as_bool(&eval_ok(&mut vm, "1.send(:==, nil)")));
     assert!(!as_bool(&eval_ok(&mut vm, "1.send(:==, '1')")));
 }
+
+#[test]
+fn equality_propagates_comparator_errors() {
+    for (body, expected) in [
+        (
+            "raise ArgumentError, 'custom comparison'",
+            "custom comparison",
+        ),
+        ("'oops'", "bad <=> result"),
+    ] {
+        let mut vm = vm();
+        let src = format!(
+            "class Broken
+               include Comparable
+               def <=>(other)
+                 {body}
+               end
+             end
+             Broken.new.send(:==, Broken.new)"
+        );
+        let error = eval_err(&mut vm, &src);
+        assert!(error.contains(expected), "{error}");
+    }
+}

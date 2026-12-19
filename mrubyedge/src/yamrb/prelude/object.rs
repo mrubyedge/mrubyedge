@@ -289,6 +289,12 @@ pub fn mrb_object_compare(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObjec
     let lhs = vm.getself()?;
     let rhs = &args[0];
 
+    builtin_compare(&lhs, rhs)
+        .ok_or_else(|| Error::ArgumentError("comparison of incompatible types".into()))
+}
+
+/// None means incompatible operands. A valid but unordered comparison can return Ruby nil.
+pub(crate) fn builtin_compare(lhs: &RObject, rhs: &RObject) -> Option<Rc<RObject>> {
     // Use as_eq_value for comparison
     let lhs_val = lhs.as_eq_value();
     let rhs_val = rhs.as_eq_value();
@@ -298,7 +304,7 @@ pub fn mrb_object_compare(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObjec
         #[cfg(feature = "bigint")]
         (BigInt(_), _) | (_, BigInt(_)) => {
             return match crate::yamrb::bigint::compare(&lhs.value, &rhs.value) {
-                Some(ord) => Ok(RObject::integer_rc(if ord.is_lt() {
+                Some(ord) => Some(RObject::integer_rc(if ord.is_lt() {
                     -1
                 } else if ord.is_gt() {
                     1
@@ -306,11 +312,9 @@ pub fn mrb_object_compare(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObjec
                     0
                 })),
                 None if matches!(lhs_val, Float(_)) || matches!(rhs_val, Float(_)) => {
-                    Ok(RObject::nil_rc())
+                    Some(RObject::nil_rc())
                 }
-                None => Err(Error::ArgumentError(
-                    "comparison of incompatible types".to_string(),
-                )),
+                None => None,
             };
         }
         (Integer(a), Integer(b)) => {
@@ -369,14 +373,10 @@ pub fn mrb_object_compare(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObjec
                 0
             }
         }
-        _ => {
-            return Err(Error::ArgumentError(
-                "comparison of incompatible types".to_string(),
-            ));
-        }
+        _ => return None,
     };
 
-    Ok(RObject::integer_rc(result))
+    Some(RObject::integer_rc(result))
 }
 
 pub fn mrb_object_object_id(vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {

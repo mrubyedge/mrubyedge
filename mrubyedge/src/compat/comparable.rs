@@ -50,17 +50,21 @@ fn cm_comparable_ge(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Er
 
 fn cm_comparable_eq(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, Error> {
     let o = arg(args)?;
-    match cmp(vm, o) {
-        Ok(Some(0)) => Ok(ret_bool(true)),
-        Ok(_) => Ok(ret_bool(false)),
-        // Core Object#<=> raises ArgumentError for incompatible types (e.g. `1 <=> nil`).
-        // Treat incomparable operands as not equal, matching Ruby's Comparable#==.
-        Err(Error::ArgumentError(_)) => {
-            vm.exception.take();
-            Ok(ret_bool(false))
-        }
-        Err(e) => Err(e),
+    let this = vm.getself()?;
+    let class = this.singleton_or_this_class(vm);
+    // Only the built-in spaceship treats incompatible types as unequal.
+    // Ruby overrides must run normally, including any exceptions they raise.
+    if matches!(
+        vm.resolve_method_cached(&class, "<=>")
+            .and_then(|(_, m)| m.fast_op),
+        Some(crate::yamrb::value::FastOp::NumCmp)
+    ) {
+        let result = crate::yamrb::prelude::object::builtin_compare(&this, o);
+        return Ok(ret_bool(result.is_some_and(|r| {
+            matches!(r.value, crate::yamrb::value::RValue::Integer(0))
+        })));
     }
+    Ok(ret_bool(matches!(cmp(vm, o)?, Some(0))))
 }
 
 fn arg_pair(args: &[Rc<RObject>]) -> Result<(Rc<RObject>, Rc<RObject>), Error> {
