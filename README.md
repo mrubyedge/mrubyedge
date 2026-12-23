@@ -152,6 +152,9 @@ python3 benchmarks/run.py --list
 python3 benchmarks/run.py --ref HEAD --ref working-tree
 ```
 
+[ADR 0001](./docs/adr/0001-vm-lockdown.md) proposes a one-way VM lockdown
+for applications that retain Ruby callbacks after loading configuration.
+
 ## License
 
 [BSD 3-Clause](./LICENSE). See also the [mruby/c license](./LICENSE.mrubyc)
